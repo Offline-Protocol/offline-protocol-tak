@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
+import math
 import os
 import re
 import tomllib
@@ -14,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 PRIORITIES = ("low", "medium", "high", "critical")
+#: Shortest rule max_age accepted (seconds).
+MIN_MAX_AGE = 2.0
 MODES = ("latest", "reliable")
 
 
@@ -30,13 +34,17 @@ def duration(value: Any, where: str) -> float:
     if isinstance(value, bool):
         raise ConfigError(f"{where}: expected a duration, got {value!r}")
     if isinstance(value, int | float):
+        if not math.isfinite(value):
+            raise ConfigError(f"{where}: {value!r} is not a duration")
         if value < 0:
             raise ConfigError(f"{where}: must not be negative")
         return float(value)
     if isinstance(value, str):
         m = _DURATION.match(value)
         if m:
-            return float(m.group(1)) * _UNIT[m.group(2)]
+            seconds = float(m.group(1)) * _UNIT[m.group(2)]
+            if math.isfinite(seconds):
+                return seconds
     raise ConfigError(f"{where}: {value!r} is not a duration such as \"5s\" or \"10m\"")
 
 
@@ -302,6 +310,8 @@ def _fill(obj: Any, data: dict[str, Any], where: str) -> None:
         elif isinstance(current, float):
             if isinstance(value, bool) or not isinstance(value, int | float):
                 raise ConfigError(f"{where}.{key}: expected a number")
+            if not math.isfinite(value):
+                raise ConfigError(f"{where}.{key}: {value!r} is not a usable number")
             value = float(value)
         elif isinstance(current, str):
             if not isinstance(value, str):
@@ -335,17 +345,21 @@ def _rule(data: dict[str, Any], where: str) -> Rule:
         raise ConfigError(f"{where}.priority: {priority!r} is not one of {', '.join(PRIORITIES)}")
     rate = data.get("rate", 0)
     burst = data.get("burst", 10)
-    if isinstance(rate, bool) or not isinstance(rate, int | float) or rate < 0:
+    if isinstance(rate, bool) or not isinstance(rate, int | float) or not math.isfinite(rate) or rate < 0:
         raise ConfigError(f"{where}.rate: expected events per second (0 = no limit)")
     if isinstance(burst, bool) or not isinstance(burst, int) or burst < 1:
         raise ConfigError(f"{where}.burst: expected a positive integer")
+    max_age = duration(data.get("max_age", "1h"), f"{where}.max_age")
+    if max_age < MIN_MAX_AGE:
+        # The mesh needs more than a second of life left to send an event.
+        raise ConfigError(f"{where}.max_age: must be at least {MIN_MAX_AGE:g}s, or nothing is ever sent")
     return Rule(
         name=name,
         types=list(types),
         mode=mode,
         priority=priority,
         min_interval=duration(data.get("min_interval", 0), f"{where}.min_interval"),
-        max_age=duration(data.get("max_age", "1h"), f"{where}.max_age"),
+        max_age=max_age,
         rate=float(rate),
         burst=burst,
     )
@@ -376,6 +390,10 @@ def from_dict(data: dict[str, Any], source: str = "<dict>") -> Config:
         if not isinstance(rules_data, list):
             raise ConfigError("forward.rules: expected an array of tables ([[forward.rules]])")
         cfg.forward.rules = [_rule(r, f"forward.rules[{i}]") for i, r in enumerate(rules_data)]
+        names = [r.name for r in cfg.forward.rules]
+        for i, name in enumerate(names):
+            if name in names[:i]:
+                raise ConfigError(f"forward.rules[{i}].name: {name!r} is used by an earlier rule")
     validate(cfg)
     return cfg
 
@@ -408,7 +426,48 @@ def load(path: str | os.PathLike[str] | None) -> Config:
     return cfg
 
 
+def _multicast_group(value: str, where: str) -> None:
+    host, _ = host_port(value, where)
+    try:
+        ok = ipaddress.IPv4Address(host).is_multicast
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ConfigError(f"{where}: {host!r} is not an IPv4 multicast group (224.0.0.0 to 239.255.255.255)")
+
+
+def _listeners(cfg: Config) -> list[tuple[str, str]]:
+    out = []
+    if cfg.mesh.listen:
+        out.append(("mesh.listen", cfg.mesh.listen))
+    if cfg.tcp.enabled:
+        out.append(("tcp.listen", cfg.tcp.listen))
+    if cfg.tls_listen.enabled:
+        out.append(("tls_listen.listen", cfg.tls_listen.listen))
+    if cfg.gateway.status_listen:
+        out.append(("gateway.status_listen", cfg.gateway.status_listen))
+    return out
+
+
 def validate(cfg: Config) -> None:
+    for (name_a, a), (name_b, b) in [
+        (x, y) for i, x in enumerate(_listeners(cfg)) for y in _listeners(cfg)[i + 1 :]
+    ]:
+        host_a, port_a = host_port(a, name_a, "127.0.0.1" if name_a == "gateway.status_listen" else "0.0.0.0")
+        host_b, port_b = host_port(b, name_b, "127.0.0.1" if name_b == "gateway.status_listen" else "0.0.0.0")
+        wild = {"0.0.0.0", "::"}
+        if port_a and port_a == port_b and (host_a == host_b or host_a in wild or host_b in wild):
+            raise ConfigError(f"{name_b}: port {port_b} is already taken by {name_a}")
+    for section in ("tcp", "tls_listen"):
+        listener = getattr(cfg, section)
+        if listener.enabled and listener.max_clients < 1:
+            raise ConfigError(f"{section}.max_clients: must be at least 1 (or set enabled = false)")
+        if listener.enabled and listener.idle_timeout <= 0:
+            raise ConfigError(f"{section}.idle_timeout: must be more than 0, such as \"300s\"")
+    if cfg.mesh.max_events_per_second < 0:
+        raise ConfigError("mesh.max_events_per_second: must not be negative (0 = no limit)")
+    if cfg.mesh.burst < 1:
+        raise ConfigError("mesh.burst: must be at least 1")
     if cfg.mesh.listen:
         host_port(cfg.mesh.listen, "mesh.listen")
     for i, peer in enumerate(cfg.mesh.peers):
@@ -438,9 +497,17 @@ def validate(cfg: Config) -> None:
         for key in ("group", "chat_group"):
             value = getattr(cfg.multicast, key)
             if value:
-                host_port(value, f"multicast.{key}")
+                _multicast_group(value, f"multicast.{key}")
         for i, value in enumerate(cfg.multicast.extra_inputs):
-            host_port(value, f"multicast.extra_inputs[{i}]")
+            _multicast_group(value, f"multicast.extra_inputs[{i}]")
+        if cfg.multicast.interface:
+            try:
+                ipaddress.IPv4Address(cfg.multicast.interface)
+            except ValueError:
+                raise ConfigError(
+                    f"multicast.interface: {cfg.multicast.interface!r} is not an IPv4 address; give the "
+                    "address of the interface the TAK devices are on, not its name"
+                ) from None
         if cfg.multicast.output_format not in ("xml", "protobuf"):
             raise ConfigError("multicast.output_format: expected \"xml\" or \"protobuf\"")
         if not (0 <= cfg.multicast.ttl <= 255):
@@ -481,6 +548,8 @@ def validate(cfg: Config) -> None:
 def config_warnings(cfg: Config) -> list[str]:
     """Settings that run but that an operator should know about."""
     out: list[str] = []
+    if not cfg.forward.rules:
+        out.append("forward.rules is empty: nothing crosses the mesh; the gateway only bridges its own clients.")
     m = cfg.mesh
     if not m.allowed_gateways and (m.listen or m.lan_discovery or m.peers or m.ble or m.relay_url):
         out.append(
