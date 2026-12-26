@@ -1,0 +1,75 @@
+# Two TAK sites with no network between them except the "mesh" network the
+# two gateways share. Each site has its own LAN (standard SA multicast
+# 239.2.3.1:6969 and chat 224.10.10.1:17012), TAK clients (PyTAK), and site
+# B has a TAK server (taky). Nothing on side A can reach side B directly.
+name: optak-iop
+
+networks:
+  side_a:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-optak-a
+    ipam:
+      config: [{ subnet: 172.28.1.0/24 }]
+  side_b:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-optak-b
+    ipam:
+      config: [{ subnet: 172.28.2.0/24 }]
+  mesh:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-optak-m
+    ipam:
+      config: [{ subnet: 172.28.3.0/24 }]
+
+x-gateway: &gateway
+  image: optak-gateway:test
+  restart: "no"
+
+services:
+  gw-a:
+    <<: *gateway
+    environment: { OP_TAK_STORE_KEY: "${GW_A_KEY}" }
+    volumes:
+      - ./config/gw-a.toml:/etc/op-tak/gateway.toml:ro
+    networks:
+      side_a: { ipv4_address: 172.28.1.10 }
+      mesh: { ipv4_address: 172.28.3.10 }
+
+  gw-b:
+    <<: *gateway
+    environment: { OP_TAK_STORE_KEY: "${GW_B_KEY}" }
+    volumes:
+      - ./config/gw-b.toml:/etc/op-tak/gateway.toml:ro
+      - ./work/certs:/certs:ro
+    networks:
+      side_b: { ipv4_address: 172.28.2.10 }
+      mesh: { ipv4_address: 172.28.3.11 }
+    depends_on: [gw-a, taky]
+
+  taky:
+    image: optak-taky:test
+    volumes:
+      - ./config/taky.conf:/etc/taky/taky.conf:ro
+      - ./work/certs:/certs:ro
+    networks:
+      side_b: { ipv4_address: 172.28.2.20 }
+
+  tools-a:
+    image: optak-tools:test
+    volumes:
+      - ../vectors:/vectors:ro
+      - ./work/out:/out
+    networks:
+      side_a: { ipv4_address: 172.28.1.50 }
+
+  tools-b:
+    image: optak-tools:test
+    volumes:
+      - ../vectors:/vectors:ro
+      - ./work/out:/out
+      - ./work/certs:/certs:ro
+    networks:
+      side_b: { ipv4_address: 172.28.2.50 }

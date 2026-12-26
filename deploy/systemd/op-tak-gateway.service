@@ -1,0 +1,30 @@
+# systemd unit for the gateway.
+#   sudo useradd --system --home /var/lib/op-tak --create-home op-tak
+#   sudo install -m 0755 op-tak-gateway /usr/local/bin/
+#   sudo install -d -m 0750 /etc/op-tak && sudo cp gateway.toml /etc/op-tak/
+#   sudo install -m 0600 /dev/null /etc/op-tak/store-key.env
+#   echo "OP_TAK_STORE_KEY=$(op-tak-gateway keygen)" | sudo tee /etc/op-tak/store-key.env >/dev/null
+#   sudo cp op-tak-gateway.service /etc/systemd/system/ && sudo systemctl enable --now op-tak-gateway
+[Unit]
+Description=Offline Protocol TAK gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=op-tak
+Group=op-tak
+EnvironmentFile=/etc/op-tak/store-key.env
+ExecStart=/usr/local/bin/op-tak-gateway run --config /etc/op-tak/gateway.toml
+Restart=on-failure
+RestartSec=5
+StateDirectory=op-tak
+WorkingDirectory=/var/lib/op-tak
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/op-tak
+# Bluetooth (mesh.ble = true) needs D-Bus access to BlueZ; nothing extra here.
+
+[Install]
+WantedBy=multi-user.target

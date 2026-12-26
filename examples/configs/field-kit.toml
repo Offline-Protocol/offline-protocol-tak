@@ -1,0 +1,65 @@
+# A gateway in a vehicle or a field kit: a small Linux box (Raspberry Pi or
+# similar) on the team's Wi-Fi, joined to other kits over any IP link it
+# has (a mesh radio's Ethernet port, a point-to-point Wi-Fi bridge).
+
+[gateway]
+name = "kit-2"
+callsign = "KIT-2"
+state_dir = "/var/lib/op-tak"
+store_key_env = "OP_TAK_STORE_KEY"
+status_listen = "127.0.0.1:8088"
+
+[mesh]
+listen = "0.0.0.0:7878"
+# The other kits, reachable over the radio link.
+peers = ["10.20.0.1:7878", "10.20.0.3:7878"]
+lan_discovery = true
+# Gateways more than one hop away with no gateway in between: list them.
+gateways = []
+max_events_per_second = 10
+burst = 20
+
+[multicast]
+# The Wi-Fi interface the phones are on.
+interface = "192.168.50.1"
+output_format = "xml"
+
+[tcp]
+listen = "0.0.0.0:8087"
+
+[forward]
+# Keep the radio quiet: positions every 10 s per user at most.
+[[forward.rules]]
+name = "emergency"
+types = ["b-a-o-*", "b-a-g"]
+mode = "reliable"
+priority = "critical"
+max_age = "1h"
+
+[[forward.rules]]
+name = "chat"
+types = ["b-t-f", "b-t-f-*"]
+mode = "reliable"
+priority = "high"
+max_age = "24h"
+rate = 2
+burst = 10
+
+[[forward.rules]]
+name = "positions"
+types = ["a-f-*", "a-h-*", "a-n-*", "a-u-*"]
+mode = "latest"
+priority = "medium"
+min_interval = "10s"
+max_age = "2m"
+rate = 5
+burst = 10
+
+[[forward.rules]]
+name = "markers"
+types = ["b-m-p-*", "t-x-d-d"]
+mode = "reliable"
+priority = "medium"
+max_age = "12h"
+rate = 1
+burst = 5

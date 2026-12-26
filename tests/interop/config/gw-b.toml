@@ -1,0 +1,31 @@
+# Side B gateway: side B's LAN, its TCP clients, and the TAK Server (taky)
+# over TLS with a client certificate. Dials gw-a over the mesh network only.
+[gateway]
+name = "gw-b"
+callsign = "GW-B"
+state_dir = "/var/lib/op-tak"
+store_key_env = "OP_TAK_STORE_KEY"
+status_listen = "0.0.0.0:8088"
+log_level = "info"
+
+[mesh]
+listen = "172.28.3.11:7878"
+peers = ["172.28.3.10:7878"]
+lan_discovery = false
+
+[multicast]
+interface = "172.28.2.10"
+output_format = "xml"
+
+[tcp]
+listen = "0.0.0.0:8087"
+
+[server]
+enabled = true
+host = "taky"
+port = 8089
+tls = true
+ca = "/certs/ca.crt"
+cert = "/certs/gw-b.crt"
+key = "/certs/gw-b.key"
+reconnect_min = 1.0

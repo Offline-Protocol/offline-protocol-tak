@@ -1,0 +1,66 @@
+# Release artifacts: the Python wheel and sdist, and standalone binaries for
+# Linux x86_64 and arm64, each smoke-tested by running its built-in selftest
+# (two gateways over the Offline Protocol mesh on loopback).
+name: build
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install -q build
+          python -m build --outdir dist
+      - name: Install the wheel in a clean venv and run the selftest
+        run: |
+          python -m venv /tmp/v
+          /tmp/v/bin/pip install -q dist/*.whl
+          /tmp/v/bin/op-tak-gateway --version
+          /tmp/v/bin/op-tak-gateway selftest --timeout 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package
+          path: dist/*
+          if-no-files-found: error
+
+  binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the standalone binary
+        run: packaging/build-binary.sh "$PWD/out"
+      - name: Selftest the packed binary on ${{ matrix.arch }}
+        run: |
+          mkdir /tmp/unpack && tar -C /tmp/unpack -xzf out/*.tar.gz
+          bin="$(ls /tmp/unpack/*/op-tak-gateway)"
+          file "$bin"
+          "$bin" --version
+          "$bin" check-config -c /tmp/unpack/*/examples/configs/field-kit.toml > /dev/null
+          "$bin" selftest --timeout 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.arch }}
+          path: out/*.tar.gz
+          if-no-files-found: error

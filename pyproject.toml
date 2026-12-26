@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "offline-protocol-tak"
+version = "0.1.0"
+description = "Gateway that carries TAK Cursor-on-Target traffic (ATAK, iTAK, WinTAK, TAK Server) over the Offline Protocol mesh when there is no shared network."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-only" }
+authors = [{ name = "Offline Protocol, Inc." }]
+keywords = ["tak", "atak", "cursor-on-target", "cot", "mesh", "offline", "offline-protocol"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Topic :: System :: Networking",
+]
+dependencies = [
+    "offline-protocol-sdk[lan]==0.36.0",
+    "defusedxml>=0.7,<1",
+    "cryptography>=42",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "takproto>=3.0",
+    "protobuf>=4.25",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+op-tak-gateway = "op_tak.cli:main"
+
+[project.urls]
+Homepage = "https://offlineprotocol.com"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+op_tak = ["py.typed"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests/unit", "tests/e2e"]
+markers = [
+    "sdk: needs the real Offline Protocol engine (two engines over loopback)",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]

@@ -1,0 +1,11 @@
+# The smallest useful gateway: hears ATAK on the Wi-Fi it is plugged into,
+# serves a TCP endpoint on 8087, and finds other gateways on the same LAN
+# or listed below. Every other option keeps its default (docs/CONFIGURATION.md).
+
+[gateway]
+name = "gw-alpha"
+state_dir = "/var/lib/op-tak"
+
+[mesh]
+# Other gateways' peer-stream endpoints, when DNS-SD cannot find them.
+peers = []

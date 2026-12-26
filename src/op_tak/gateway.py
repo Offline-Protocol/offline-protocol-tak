@@ -1,0 +1,344 @@
+"""The gateway: TAK traffic in, policy, the mesh, TAK traffic out."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import heapq
+import itertools
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from . import __version__
+from .config import Config, Rule
+from .cot import CotEvent, now_ms
+from .policy import Counters, DedupCache, Policy, TokenBucket
+from .tak_io import Multicast, ServerLink, StreamListener, server_ssl_context
+
+logger = logging.getLogger("op_tak.gateway")
+
+PRIORITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+class Mesh(Protocol):
+    address: str | None
+
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+    def send_event(self, event: CotEvent, rule: Rule) -> int: ...
+    def status(self) -> dict[str, Any]: ...
+
+
+@dataclass
+class _Queued:
+    event: CotEvent
+    rule: Rule
+    enqueued: float
+
+
+class Scheduler:
+    """Orders events for the mesh: priority first, one per uid per interval for
+    latest-mode rules (a newer position replaces a waiting one), and a global
+    rate limit so a busy LAN cannot flood a Bluetooth hop."""
+
+    def __init__(self, cfg: Config, policy: Policy, send, clock=time.monotonic) -> None:
+        self.cfg = cfg
+        self.policy = policy
+        self._send = send
+        self._clock = clock
+        self._bucket = TokenBucket(cfg.mesh.max_events_per_second, cfg.mesh.burst, clock)
+        #: Per-rule limits shape traffic rather than drop it: a waiting
+        #: position is replaced by newer ones, a waiting chat keeps its place.
+        self._rule_buckets = {r.name: TokenBucket(r.rate, r.burst, clock) for r in cfg.forward.rules}
+        self._heap: list[tuple[int, int, _Queued]] = []
+        self._latest: dict[tuple[str, str], _Queued] = {}
+        self._seq = itertools.count()
+        self._wake = asyncio.Event()
+        self.counters = Counters()
+
+    def __len__(self) -> int:
+        return len(self._heap) + len(self._latest)
+
+    def submit(self, event: CotEvent, rule: Rule) -> None:
+        item = _Queued(event, rule, self._clock())
+        if rule.mode == "latest":
+            key = (rule.name, event.uid)
+            if key in self._latest:
+                self.counters.inc("coalesced")
+            self._latest[key] = item
+        else:
+            heapq.heappush(self._heap, (PRIORITY_RANK[rule.priority], next(self._seq), item))
+        self._enforce_limit()
+        self._wake.set()
+
+    def _enforce_limit(self) -> None:
+        limit = self.cfg.mesh.queue_limit
+        while len(self) > limit:
+            # Drop the least important waiting reliable event, else the oldest position.
+            if self._heap:
+                worst = max(range(len(self._heap)), key=lambda i: (self._heap[i][0], -self._heap[i][1]))
+                self._heap.pop(worst)
+                heapq.heapify(self._heap)
+            else:
+                oldest = min(self._latest, key=lambda k: self._latest[k].enqueued)
+                del self._latest[oldest]
+            self.counters.inc("queue_overflow")
+
+    def next_ready(self) -> tuple[_Queued | None, float]:
+        """The next event to send now, or None and how long to wait.
+
+        Takes a token from the event's rule limit when it returns an event."""
+        wait = 3600.0
+        rule_wait: dict[str, float] = {}
+
+        def blocked(rule: Rule) -> float:
+            if rule.name not in rule_wait:
+                rule_wait[rule.name] = self._rule_buckets[rule.name].wait_time()
+            return rule_wait[rule.name]
+
+        best: tuple[int, float] | None = None
+        best_key: tuple[str, str] | None = None
+        for key, item in self._latest.items():
+            delay = max(self.policy.interval_wait(item.rule, item.event.uid), blocked(item.rule))
+            if delay > 0:
+                wait = min(wait, delay)
+                continue
+            rank = (PRIORITY_RANK[item.rule.priority], item.enqueued)
+            if best is None or rank < best:
+                best, best_key = rank, key
+        # The most important reliable event whose rule has a token.
+        heap_entry: tuple[int, int, _Queued] | None = None
+        for entry in sorted(self._heap, key=lambda h: (h[0], h[1])):
+            delay = blocked(entry[2].rule)
+            if delay > 0:
+                wait = min(wait, delay)
+                continue
+            heap_entry = entry
+            break
+        chosen: _Queued | None = None
+        if heap_entry is not None and (best is None or heap_entry[0] <= best[0]):
+            self._heap.remove(heap_entry)
+            heapq.heapify(self._heap)
+            chosen = heap_entry[2]
+        if chosen is None and best_key is not None:
+            chosen = self._latest.pop(best_key)
+        if chosen is None:
+            return None, wait
+        self._rule_buckets[chosen.rule.name].take()
+        return chosen, 0.0
+
+    async def run(self) -> None:
+        while True:
+            item, wait = self.next_ready()
+            if item is None:
+                self._wake.clear()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), min(wait, 5.0))
+                continue
+            delay = self._bucket.wait_time()
+            if delay > 0:
+                # Put it back where it was and wait for a token.
+                self._requeue(item)
+                self._rule_buckets[item.rule.name].refund()
+                self.counters.inc("rate_waits")
+                await asyncio.sleep(delay)
+                continue
+            self._bucket.take()
+            if item.event.is_stale(now_ms(), int(self.cfg.forward.min_stale_remaining * 1000)):
+                self.counters.inc("stale_in_queue")
+                continue
+            self.policy.mark_sent(item.rule, item.event.uid)
+            try:
+                self._send(item.event, item.rule)
+                self.counters.inc("sent")
+            except Exception:
+                logger.exception("mesh send failed")
+                self.counters.inc("send_failed")
+            await asyncio.sleep(0)
+
+    def _requeue(self, item: _Queued) -> None:
+        if item.rule.mode == "latest":
+            key = (item.rule.name, item.event.uid)
+            self._latest.setdefault(key, item)
+        else:
+            heapq.heappush(self._heap, (PRIORITY_RANK[item.rule.priority], -1 - next(self._seq), item))
+
+
+class Gateway:
+    def __init__(self, cfg: Config, mesh: Mesh | None = None) -> None:
+        self.cfg = cfg
+        self.policy = Policy(cfg)
+        #: Local hub duplicate suppression (TAK side only).
+        self.hub = DedupCache(cfg.forward.dedup_window, cfg.forward.dedup_max_entries)
+        self.uid = cfg.gateway.uid
+        self.callsign = cfg.gateway.callsign or cfg.gateway.name
+        self._mesh = mesh
+        self.multicast: Multicast | None = None
+        self.tcp: StreamListener | None = None
+        self.tls: StreamListener | None = None
+        self.server: ServerLink | None = None
+        self.scheduler = Scheduler(cfg, self.policy, self._mesh_send)
+        self._tasks: list[asyncio.Task[Any]] = []
+        self.counters = Counters()
+        self.started_at = 0.0
+        self.status_server: Any = None
+
+    @property
+    def mesh(self) -> Mesh:
+        assert self._mesh is not None
+        return self._mesh
+
+    def _gateway_uid(self) -> str:
+        return self.uid or "op-tak-gateway"
+
+    async def start(self) -> None:
+        self.started_at = time.time()
+        if self._mesh is None:
+            from .mesh import SdkMesh
+
+            self._mesh = SdkMesh(self.cfg, "", self.callsign, self.on_mesh_event)
+        await self._mesh.start()
+        if not self.uid:
+            from .mesh import derive_uid
+
+            self.uid = getattr(self._mesh, "gateway_uid", "") or derive_uid(self._mesh.address or "")
+        cfg = self.cfg
+        if cfg.multicast.enabled:
+            self.multicast = Multicast(cfg.multicast, self.on_local_event)
+            await self.multicast.start()
+        if cfg.tcp.enabled:
+            self.tcp = StreamListener(
+                cfg.tcp.listen, "tcp", self.on_local_event, self._gateway_uid,
+                offer_protobuf=cfg.tcp.offer_protobuf, max_clients=cfg.tcp.max_clients,
+                idle_timeout=cfg.tcp.idle_timeout,
+            )
+            await self.tcp.start()
+        if cfg.tls_listen.enabled:
+            self.tls = StreamListener(
+                cfg.tls_listen.listen, "tls", self.on_local_event, self._gateway_uid,
+                offer_protobuf=cfg.tls_listen.offer_protobuf, max_clients=cfg.tls_listen.max_clients,
+                idle_timeout=cfg.tls_listen.idle_timeout, ssl_context=server_ssl_context(cfg.tls_listen),
+            )
+            await self.tls.start()
+        if cfg.server.enabled:
+            self.server = ServerLink(
+                cfg.server, self.on_local_event, self._gateway_uid, Path(cfg.gateway.state_dir) / "tmp"
+            )
+            await self.server.start()
+        self._tasks.append(asyncio.ensure_future(self.scheduler.run()))
+        if cfg.gateway.status_listen:
+            from .status import StatusServer
+
+            self.status_server = StatusServer(cfg.gateway.status_listen, self.status)
+            await self.status_server.start()
+        logger.info("gateway %s (%s) running, mesh address %s", self.uid, self.callsign, self._mesh.address)
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._tasks.clear()
+        for part in (self.status_server, self.server, self.tls, self.tcp, self.multicast):
+            if part is not None:
+                with contextlib.suppress(Exception):
+                    await part.stop()
+        if self._mesh is not None:
+            await self._mesh.stop()
+
+    # -- TAK side in ---------------------------------------------------------
+
+    def on_local_event(self, event: CotEvent, source: str, conn: Any) -> None:
+        """An event heard from the LAN, a local client, or the TAK Server."""
+        self.counters.inc(f"in.{source}")
+        if not self.hub.check_and_add((event.uid, event.time_ms)):
+            self.counters.inc("in.duplicate")
+            return
+        self._bridge_locally(event, source, conn)
+        fwd = self.cfg.forward
+        allowed = {
+            "multicast": fwd.from_multicast,
+            "tcp": fwd.from_tcp_clients,
+            "tls": fwd.from_tcp_clients,
+            "server": fwd.from_server and self.cfg.server.direction in ("both", "from_server"),
+        }.get(source, False)
+        if not allowed:
+            return
+        verdict = self.policy.admit_local(event)
+        if verdict.forward and verdict.rule is not None:
+            self.scheduler.submit(event, verdict.rule)
+
+    def _bridge_locally(self, event: CotEvent, source: str, conn: Any) -> None:
+        local = self.cfg.local
+        from_client = source in ("tcp", "tls")
+        if event.type.startswith("t-x-"):
+            return  # control and pings stay on their connection
+        if from_client and local.clients_to_clients:
+            self._to_clients(event, exclude=conn)
+        if source == "multicast" and local.multicast_to_clients:
+            self._to_clients(event)
+        if from_client and local.clients_to_multicast and self.multicast is not None:
+            self.multicast.send(event)
+        if source == "server" and local.server_to_local:
+            self._to_clients(event)
+            if self.multicast is not None:
+                self.multicast.send(event)
+        if source in ("multicast", "tcp", "tls") and local.local_to_server:
+            self._to_server(event)
+
+    def _to_clients(self, event: CotEvent, exclude: Any = None) -> None:
+        for listener in (self.tcp, self.tls):
+            if listener is not None:
+                listener.broadcast(event, exclude=exclude)
+
+    def _to_server(self, event: CotEvent) -> None:
+        if self.server is not None and self.cfg.server.direction in ("both", "to_server"):
+            self.server.send(event)
+
+    # -- mesh ----------------------------------------------------------------
+
+    def _mesh_send(self, event: CotEvent, rule: Rule) -> None:
+        n = self.mesh.send_event(event, rule)
+        self.counters.inc("mesh.events_out")
+        self.counters.inc("mesh.sends_out", n)
+        if n == 0:
+            self.counters.inc("mesh.no_gateway")
+
+    def on_mesh_event(self, sender: str, event: CotEvent, meta: dict[str, Any]) -> None:
+        """An event another gateway sent over the mesh."""
+        self.counters.inc("mesh.events_in")
+        verdict = self.policy.admit_mesh(event)
+        if not verdict.forward:
+            return
+        self.hub.add((event.uid, event.time_ms))
+        out = event.with_flow_tag(self._gateway_uid())
+        fwd = self.cfg.forward
+        if fwd.to_multicast and self.multicast is not None:
+            self.multicast.send(out)
+        if fwd.to_tcp_clients:
+            self._to_clients(out)
+        if fwd.to_server:
+            self._to_server(out)
+        self.counters.inc("mesh.events_emitted")
+
+    # -- status --------------------------------------------------------------
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "version": __version__,
+            "uid": self.uid,
+            "callsign": self.callsign,
+            "uptime_s": round(time.time() - self.started_at, 1) if self.started_at else 0,
+            "mesh": self._mesh.status() if self._mesh is not None else None,
+            "policy": dict(self.policy.counters),
+            "scheduler": {"queued": len(self.scheduler), **self.scheduler.counters},
+            "gateway": dict(self.counters),
+            "multicast": self.multicast.counters if self.multicast else None,
+            "tcp": self.tcp.status() if self.tcp else None,
+            "tls": self.tls.status() if self.tls else None,
+            "server": self.server.status() if self.server else None,
+        }

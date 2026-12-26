@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<event version="2.0" uid="ANDROID-589520ccfcd20f01-9-1-1" type="b-a-o-tbl" time="2020-02-08T18:25:00.000Z" start="2020-02-08T18:25:00.000Z" stale="2020-02-08T18:35:00.000Z" how="h-e"><point lat="43.97957317" lon="-66.07737696" hae="26.77" ce="9999999.0" le="9999999.0" /><detail><link uid="ANDROID-589520ccfcd20f01" relation="p-p" type="a-f-G-U-C" /><contact callsign="Cool Bear-Alert" /><emergency type="911 Alert">Cool Bear</emergency></detail></event>

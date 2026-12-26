@@ -1,0 +1,16 @@
+# Serve TAK clients over TLS (ATAK "SSL" server connection) and require a
+# client certificate signed by your CA.
+
+[gateway]
+name = "gw-tls"
+state_dir = "/var/lib/op-tak"
+
+[tcp]
+enabled = false
+
+[tls_listen]
+enabled = true
+listen = "0.0.0.0:8089"
+cert = "/etc/op-tak/certs/server.pem"
+key = "/etc/op-tak/certs/server.key"
+client_ca = "/etc/op-tak/certs/clients-ca.pem"

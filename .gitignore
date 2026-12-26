@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+out/
+.pytest_cache/
+.ruff_cache/
+op-tak-state/
+state-a/
+state-b/
+tests/interop/work/
+*.key
+!tests/**/*.key.example

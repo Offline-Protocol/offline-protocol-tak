@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q "ruff==0.17.*"
+      - run: ruff check src tests packaging
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -q -e ".[dev]"
+      - name: Unit tests (codec, policy, scheduler, gateway with an in-memory mesh)
+        run: python -m pytest tests/unit -v
+
+  e2e-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e ".[dev]"
+      - name: End-to-end with the real Offline Protocol engine (loopback peer streams)
+        run: python -m pytest tests/e2e -v
+        timeout-minutes: 15
+
+  interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q pytest
+      - name: Start two isolated TAK sites, taky, PyTAK clients and two gateways
+        run: tests/interop/run.sh up
+      - name: Interop tests (PyTAK and taky on both sides, mesh only in between)
+        run: python -m pytest tests/interop -v -p no:cacheprovider
+        timeout-minutes: 15
+      - name: Logs and gateway status
+        if: always()
+        run: tests/interop/run.sh logs
+      - name: Tear down
+        if: always()
+        run: tests/interop/run.sh down
+
+  build:
+    uses: ./.github/workflows/build.yml

@@ -1,0 +1,20 @@
+# Side A gateway: hears side A's LAN multicast, serves side A's TCP clients,
+# and reaches side B only through the Offline Protocol mesh network.
+[gateway]
+name = "gw-a"
+callsign = "GW-A"
+state_dir = "/var/lib/op-tak"
+store_key_env = "OP_TAK_STORE_KEY"
+status_listen = "0.0.0.0:8088"
+log_level = "info"
+
+[mesh]
+listen = "172.28.3.10:7878"
+lan_discovery = false
+
+[multicast]
+interface = "172.28.1.10"
+output_format = "xml"
+
+[tcp]
+listen = "0.0.0.0:8087"
