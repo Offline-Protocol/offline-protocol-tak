@@ -72,6 +72,13 @@ HELLO_EXPIRY_S = 86400.0
 CLOCK_WARN_S = 60.0
 #: Clock offset samples kept per peer (the least delayed one is trusted).
 CLOCK_SAMPLES = 5
+#: A reliable event the SDK gave up on (message_failed) is sent again, at
+#: most this many times, while it is still worth delivering.
+MAX_RESENDS = 4
+#: Pause before each such resend, times the attempt number.
+RESEND_PAUSE_S = 10.0
+#: Reliable sends remembered until the SDK settles them; the oldest go first.
+MAX_TRACKED_RELIABLE = 5000
 #: Gateways recently forgotten for silence: another gateway naming one of
 #: these in its hello does not bring it back; only its own hello does.
 MAX_FORGOTTEN = 1024
@@ -118,7 +125,9 @@ class MeshStats:
     hellos_sent: int = 0
     hellos_received: int = 0
     resent_after_link_loss: int = 0
+    resent_after_failure: int = 0
     last_error: str = ""
+    last_failure: str = ""
     extra: dict[str, int] = field(default_factory=dict)
 
 
@@ -199,6 +208,9 @@ class SdkMesh:
         #: address -> time.monotonic() when it was forgotten for silence.
         self._forgotten: OrderedDict[str, float] = OrderedDict()
         self._clock_warned: dict[str, float] = {}
+        #: message id -> (event, rule, peer, attempt) for reliable sends the
+        #: SDK has not settled yet.
+        self._reliable: OrderedDict[str, tuple[CotEvent, Rule, str, int]] = OrderedDict()
         #: (uid, peer) -> message id of the newest reliable latest-mode send.
         self._outstanding: dict[tuple[str, str], str] = {}
         self._id_to_key: dict[str, tuple[str, str]] = {}
@@ -357,9 +369,11 @@ class SdkMesh:
             elif etype == "message_delivered":
                 self.stats.delivered += 1
                 self._forget(event.get("message_id"))
+                self._reliable.pop(event.get("message_id"), None)  # type: ignore[arg-type]
             elif etype == "message_failed":
                 self.stats.failed += 1
                 self._forget(event.get("message_id"))
+                self._on_failed(event)
             elif etype == "security_warning":
                 self._on_security_warning(event)
         except Exception:
@@ -397,6 +411,30 @@ class SdkMesh:
         key = self._id_to_key.pop(message_id, None) if isinstance(message_id, str) else None
         if key is not None and self._outstanding.get(key) == message_id:
             del self._outstanding[key]
+
+    def _later(self, delay: float, fn: Callable[[], None]) -> None:
+        if self._loop is not None:
+            self._loop.call_later(delay, fn)
+
+    def _on_failed(self, event: dict[str, Any]) -> None:
+        mid = event.get("message_id")
+        tracked = self._reliable.pop(mid, None) if isinstance(mid, str) else None
+        reason = event.get("reason")
+        reason = reason[:200] if isinstance(reason, str) else ""
+        self.stats.last_failure = reason
+        if tracked is None:
+            return
+        cot, rule, peer, attempt = tracked
+        if "expired" in reason.lower() or attempt >= MAX_RESENDS:
+            logger.info("gave up on %s to %s after %d attempts: %s", cot.uid, peer, attempt + 1, reason)
+            return
+        logger.info("the SDK gave up on %s to %s (%s); sending it again", cot.uid, peer, reason)
+
+        def again() -> None:
+            if peer in self.targets() and self.send_event(cot, rule, only=peer, stored=True, attempt=attempt + 1):
+                self.stats.resent_after_failure += 1
+
+        self._later(RESEND_PAUSE_S * (attempt + 1), again)
 
     def allowed(self, address: str) -> bool:
         allow = self.cfg.mesh.allowed_gateways
@@ -699,7 +737,9 @@ class SdkMesh:
             a for a, p in self.peers.items() if a != self.address and self.allowed(a) and (p.static or p.proved)
         ]
 
-    def send_event(self, event: CotEvent, rule: Rule, only: str | None = None, stored: bool = False) -> int:
+    def send_event(
+        self, event: CotEvent, rule: Rule, only: str | None = None, stored: bool = False, attempt: int = 0
+    ) -> int:
         """Fan one event out to every known gateway (or only to ``only``).
         Returns how many took it. ``stored`` never sends without store and
         forward."""
@@ -766,6 +806,10 @@ class SdkMesh:
             self.stats.sends_reliable += 1
             self.peers[peer].events_sent += 1
             sent += 1
+            if rule.mode == "reliable" and isinstance(message_id, str):
+                self._reliable[message_id] = (event, rule, peer, attempt)
+                while len(self._reliable) > MAX_TRACKED_RELIABLE:
+                    self._reliable.popitem(last=False)
             if latest:
                 self._outstanding[key] = message_id
                 self._id_to_key[message_id] = key
@@ -813,6 +857,7 @@ class SdkMesh:
     def _queue_sizes(self) -> dict[str, int]:
         """Sizes of the gateway's and the SDK's outgoing queues, for /status."""
         out = {"superseding_index": len(self._outstanding), "hellos_queued": len(self._hello_ids),
+               "reliable_unsettled": len(self._reliable),
                "forgotten_gateways": len(self._forgotten)}
         if self._pm is None:
             return out
