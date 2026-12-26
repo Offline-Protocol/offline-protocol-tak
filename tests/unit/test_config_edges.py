@@ -14,6 +14,7 @@ from op_tak.config import ConfigError, config_warnings, from_dict
 
 NAN, INF = float("nan"), float("inf")
 RULE = {"name": "x", "types": ["a-*"]}
+TLS = {"enabled": True, "cert": "c", "key": "k"}
 
 
 @pytest.mark.parametrize(
@@ -22,10 +23,10 @@ RULE = {"name": "x", "types": ["a-*"]}
         ({"tcp": {"idle_timeout": NAN}}, "tcp.idle_timeout"),
         ({"tcp": {"idle_timeout": INF}}, "tcp.idle_timeout"),
         ({"tcp": {"idle_timeout": 0}}, "tcp.idle_timeout"),
-        ({"tls_listen": {"idle_timeout": "0s"}}, "tls_listen.idle_timeout"),
+        ({"tls_listen": {**TLS, "idle_timeout": "0s"}}, "tls_listen.idle_timeout"),
         ({"tcp": {"max_clients": 0}}, "tcp.max_clients"),
         ({"tcp": {"max_clients": -5}}, "tcp.max_clients"),
-        ({"tls_listen": {"max_clients": 0}}, "tls_listen.max_clients"),
+        ({"tls_listen": {**TLS, "max_clients": 0}}, "tls_listen.max_clients"),
         ({"mesh": {"max_events_per_second": NAN}}, "mesh.max_events_per_second"),
         ({"mesh": {"max_events_per_second": -1.0}}, "mesh.max_events_per_second"),
         ({"mesh": {"burst": 0}}, "mesh.burst"),

@@ -18,10 +18,16 @@ every one of them. The same files ship inside the wheel and the binary:
 `op-tak-gateway example` lists them and `op-tak-gateway example minimal >
 gateway.toml` writes one out.
 
+Numbers must be finite (TOML's `nan` and `inf` are refused), and two
+listeners (`mesh.listen`, `tcp.listen`, `tls_listen.listen`,
+`gateway.status_listen`) cannot share a port on the same or a wildcard
+address. Port `0` means "any free port".
+
 `check-config` and `run` also print warnings for settings that work but
-that you should know about. Today there is one: when
-`mesh.allowed_gateways` is empty, any gateway that reaches this one can
-receive its forwarded traffic (see `allowed_gateways` below).
+that you should know about: when `mesh.allowed_gateways` is empty, any
+gateway that reaches this one can receive its forwarded traffic (see
+`allowed_gateways` below), and when `forward.rules` is an empty list,
+nothing crosses the mesh.
 
 ## [gateway]
 
@@ -61,8 +67,8 @@ How this gateway joins the Offline Protocol mesh and finds other gateways.
 | `prefer_ephemeral` | `true` | For `latest`-mode rules (positions), send without store-and-forward when the peer is directly connected. A missed position is replaced by the next one anyway |
 | `initial_ttl` | `5` | How many mesh hops a message may travel (1 to 16) |
 | `app_label` | `"offline-protocol-tak"` | The SDK application label. All gateways that should talk need the same label |
-| `max_events_per_second` | `20` | Global limit on events sent to the mesh, across all rules (`0` = no limit). Each event counts once, however many gateways it goes to |
-| `burst` | `40` | Events that may go at once before the global limit applies |
+| `max_events_per_second` | `20` | Global limit on events sent to the mesh, across all rules (`0` = no limit, negative is refused). Each event counts once, however many gateways it goes to |
+| `burst` | `40` | Events that may go at once before the global limit applies (at least 1) |
 | `queue_limit` | `500` | Events waiting for a send slot. When full, the least important waiting event is dropped (lowest priority first, then the oldest position) |
 
 ## [multicast]
@@ -72,10 +78,10 @@ The SA and chat multicast groups ATAK and iTAK use on a LAN.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `enabled` | `true` | Listen to and write to multicast |
-| `group` | `"239.2.3.1:6969"` | SA traffic: positions, markers, shapes, emergencies, everything except chat |
+| `group` | `"239.2.3.1:6969"` | SA traffic: positions, markers, shapes, emergencies, everything except chat. Must be an IPv4 multicast address (224.0.0.0 to 239.255.255.255), as must `chat_group` and `extra_inputs` |
 | `chat_group` | `"224.10.10.1:17012"` | GeoChat All Chat Rooms. Chat from the mesh is written here; `""` writes chat to `group` instead |
 | `extra_inputs` | `[]` | More `group:port` pairs to listen to (never written to), for example a sensor feed |
-| `interface` | system default | IPv4 address of the interface the TAK devices are on. Set this on any host with more than one interface, or multicast may go out of the wrong one |
+| `interface` | system default | IPv4 address (not the name) of the interface the TAK devices are on. Set this on any host with more than one interface, or multicast may go out of the wrong one |
 | `ttl` | `1` | Multicast TTL for what the gateway writes (0 to 255). 1 keeps it on the local subnet |
 | `output_format` | `"xml"` | `"xml"` works with every TAK client. `"protobuf"` writes TAK Protocol Version 1 mesh framing, which current ATAK and WinTAK read; not tested against real clients |
 | `send` | `true` | Write events to the groups |
@@ -94,8 +100,8 @@ the gateway as a server with protocol TCP.
 | `enabled` | `true` | Serve the endpoint |
 | `listen` | `"0.0.0.0:8087"` | Address and port. Use a specific interface address to keep it off other networks |
 | `offer_protobuf` | `true` | Offer TAK Protocol Version 1 with a TakControl message on connect. Clients that ask switch to protobuf; others stay on XML |
-| `max_clients` | `64` | Further connections are refused |
-| `idle_timeout` | `"300s"` | A client that sends nothing for this long is disconnected. ATAK sends a ping about every 15 seconds |
+| `max_clients` | `64` | Further connections are refused (at least 1) |
+| `idle_timeout` | `"300s"` | A client that sends nothing for this long is disconnected. ATAK sends a ping about every 15 seconds. Must be more than 0 |
 
 ## [tls_listen]
 
@@ -181,12 +187,12 @@ whole default list, so copy the defaults you want to keep.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `name` | required | Shown in counters and logs |
+| `name` | required | Shown in counters and logs. Each rule needs its own name |
 | `types` | required | CoT type patterns, shell style: `"a-*"`, `"b-t-f"`, `"b-m-p-?-*"` |
 | `mode` | `"reliable"` | `"reliable"`: every event is delivered, with store and forward. `"latest"`: only the newest event per uid matters; a newer one replaces an older one that is waiting, and positions use the non-stored send on direct links |
 | `priority` | `"medium"` | `low`, `medium`, `high` or `critical`. Higher priority goes first when the link is busy, and is passed to the SDK as the message priority |
 | `min_interval` | `0` | `latest` mode: at most one event per uid per interval |
-| `max_age` | `"1h"` | How long the mesh keeps trying to deliver, never past the event's own stale time |
+| `max_age` | `"1h"` | How long the mesh keeps trying to deliver, never past the event's own stale time. At least `"2s"` |
 | `rate` | `0` | Events per second for this rule across all uids (`0` = no limit). Excess events wait (positions coalesce while waiting) |
 | `burst` | `10` | Events that may go at once before `rate` applies |
 
