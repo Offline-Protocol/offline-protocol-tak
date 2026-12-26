@@ -25,7 +25,14 @@ PROFILES = {
     "clean": ("", 60),
     "loss5": ("loss 5%", 90),
     "loss20": ("loss 20%", 180),
-    "loss50": ("loss 50%", 420),
+    # 50 % each way: an attempt and its acknowledgement both get through a
+    # quarter of the time. The SDK waits 10 s for an acknowledgement and
+    # backs off 1, 2, 4 ... up to 300 s between retries (its defaults), and
+    # TCP backs off underneath, so about 1 message in 20 needs more than 10
+    # attempts and the retry schedule alone runs past 400 s. What this
+    # profile checks is that nothing is lost or duplicated; how long the
+    # slowest message took is measured (loss50.all_arrived_s).
+    "loss50": ("loss 50%", 900),
     "delay300": ("delay 300ms 100ms distribution normal", 120),
     "reorder": ("delay 40ms reorder 25% 50%", 90),
     "duplicate": ("duplicate 20%", 90),
