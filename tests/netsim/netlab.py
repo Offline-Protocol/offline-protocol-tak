@@ -476,6 +476,9 @@ class Lab:
 
     # -- teardown and checks -----------------------------------------------
 
+    def logs(self, site: int) -> str:
+        return self.gateways[site].log_text()
+
     def tracebacks(self) -> dict[int, str]:
         return {i: g.log_text() for i, g in self.gateways.items() if "Traceback" in g.log_text()}
 

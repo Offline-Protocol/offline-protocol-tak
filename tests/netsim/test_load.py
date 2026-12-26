@@ -20,6 +20,11 @@ import time
 from netlab import chat, marker, measure, position
 
 SOAK_S = float(os.environ.get("NETSIM_SOAK_S", "180"))
+PING = (
+    b'<event version="2.0" uid="netsim-ping" type="t-x-c-t" time="2026-01-01T00:00:00Z" '
+    b'start="2026-01-01T00:00:00Z" stale="2030-01-01T00:00:00Z" how="h-g-i-g-o">'
+    b'<point lat="0" lon="0" hae="0" ce="0" le="0"/><detail/></event>'
+)
 
 
 async def two_gateways(make_lab, **kw):
@@ -56,18 +61,27 @@ async def test_fifty_clients_including_slow_and_deaf_ones(make_lab):
         except (ConnectionError, OSError, asyncio.CancelledError):
             pass
 
+    async def pinger(c):
+        """What ATAK does on a server connection: a ping every few seconds."""
+        try:
+            while True:
+                c.send(PING)
+                await c.writer.drain()
+                await asyncio.sleep(5)
+        except (ConnectionError, OSError, asyncio.CancelledError):
+            pass
+
     async def deaf_pinger(c):
         try:
             while True:
-                c.send(b'<event version="2.0" uid="deaf-ping" type="t-x-c-t" time="2026-01-01T00:00:00Z" '
-                       b'start="2026-01-01T00:00:00Z" stale="2030-01-01T00:00:00Z" how="h-g-i-g-o">'
-                       b'<point lat="0" lon="0" hae="0" ce="0" le="0"/><detail/></event>')
+                c.send(PING)
                 await c.writer.drain()
                 await asyncio.sleep(2)
         except (ConnectionError, OSError, asyncio.CancelledError):
             pass
 
     tasks = [asyncio.ensure_future(slow_reader(c)) for c in slow] + [asyncio.ensure_future(deaf_pinger(c)) for c in deaf]
+    tasks += [asyncio.ensure_future(pinger(c)) for c in normal + slow + [a]]
     sent, sent_at = set(), {}
     pad = "x" * 2000
     t_end = time.monotonic() + 45
