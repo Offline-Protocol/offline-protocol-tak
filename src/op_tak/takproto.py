@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from defusedxml import ElementTree as SafeET
 
 from .cot import (
+    XML_SPACE,
     CotError,
     CotEvent,
     _inner_xml,
@@ -187,7 +188,7 @@ def _structurable(elem: ET.Element, attrs: list[tuple[str, int, str]]) -> bool:
     """Per the protocol: an element moves to its typed field only when it holds
     nothing the typed field cannot (no children, no text, no other attribute,
     and numbers that are numbers)."""
-    if len(elem) or (elem.text and elem.text.strip()):
+    if len(elem) or (elem.text and elem.text.strip(XML_SPACE)):
         return False
     allowed = {a for a, _, _ in attrs}
     if not set(elem.attrib) <= allowed:

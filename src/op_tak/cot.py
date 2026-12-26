@@ -47,6 +47,11 @@ class CotError(ValueError):
     """The input is not a usable CoT event."""
 
 
+#: XML whitespace. str.strip() with no argument also removes U+00A0 and the
+#: other Unicode spaces, which are content in XML.
+XML_SPACE = " \t\r\n"
+
+
 def now_ms() -> int:
     return int(_time.time() * 1000)
 
@@ -289,7 +294,7 @@ class CotEvent:
 def _inner_xml(elem: ET.Element) -> str:
     # The text before the first child is escaped here; ET.tostring escapes
     # each child and the text after it.
-    parts = [escape(elem.text)] if elem.text and elem.text.strip() else []
+    parts = [escape(elem.text)] if elem.text and elem.text.strip(XML_SPACE) else []
     for child in elem:
         parts.append(ET.tostring(child, encoding="unicode"))
     return "".join(parts)

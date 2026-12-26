@@ -195,3 +195,27 @@ def test_writing_never_raises_on_odd_numbers():
     from op_tak.cot import _num
 
     assert _num(float("nan")) == "nan" and _num(float("inf")) == "inf" and _num(2.0) == "2.0"
+
+
+EV = (
+    '<event version="2.0" uid="NBSP-1" type="a-f-G-U-C" time="2026-12-26T00:00:00Z" '
+    'start="2026-12-26T00:00:00Z" stale="2026-12-26T00:05:00Z" how="m-g">'
+    '<point lat="1" lon="2" hae="0" ce="0" le="0"/><detail>{}</detail></event>'
+)
+
+
+def test_text_that_is_only_unicode_space_is_kept():
+    """Only space, tab, CR and LF are XML whitespace. Python's str.strip()
+    also removes U+00A0 and other Unicode spaces, so detail text made of a
+    no-break space was dropped (unit fuzz, Python 3.13)."""
+    for text in ("\u00a0", "\u2003", "\u3000"):
+        ev = parse_xml(EV.format(text))
+        assert text in (ev.detail_xml or ""), repr(ev.detail_xml)
+        assert text in ev.to_xml().decode("utf-8")
+
+
+def test_an_element_holding_only_unicode_space_is_not_moved_to_a_typed_field():
+    ev = parse_xml(EV.format('<contact callsign="X">\u00a0</contact>'))
+    msg = takproto.encode_message(ev, structured=True)
+    back, _ = takproto.decode_message(msg)
+    assert "\u00a0" in (back.detail_xml or ""), repr(back.detail_xml)
