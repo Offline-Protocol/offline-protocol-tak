@@ -1,0 +1,112 @@
+# Real gateway processes in Linux network namespaces, joined by mesh links
+# impaired with tc netem (loss, delay, reordering, duplication, outages),
+# killed and restarted, run on skewed and stepping clocks (libfaketime),
+# three and four at once, under load, and soaked for a few minutes.
+# See tests/netsim/netlab.py for the topology. The long soak is in soak.yml.
+name: netsim
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netsim-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NETSIM_FAKETIME_LIB: /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+
+jobs:
+  impairment:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [clean, loss5, loss20, loss50, delay300, reorder, duplicate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e ".[dev]"
+      - name: Two gateways over a mesh link with netem "${{ matrix.profile }}"
+        run: |
+          sudo -E env "PATH=$PATH" NETSIM_PROFILE=${{ matrix.profile }} \
+            python -m pytest tests/netsim/test_impairment.py -v -s -p no:cacheprovider 2>&1 | tee netsim.log
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: Measured numbers
+        if: always()
+        run: grep '^MEASURE' netsim.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+  faults:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: outage
+            select: test_link_outage
+          - name: kill-restart
+            select: test_kill_and_restart
+          - name: clocks
+            select: clock
+          - name: three-and-four-gateways
+            select: gateways
+          - name: multicast-and-replay
+            select: multicast or restart_are_shown
+    name: faults (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get install -y -q faketime > /dev/null && test -e "$NETSIM_FAKETIME_LIB"
+      - run: python -m pip install -q -e ".[dev]"
+      - name: ${{ matrix.name }}
+        run: |
+          sudo -E env "PATH=$PATH" NETSIM_FAKETIME_LIB="$NETSIM_FAKETIME_LIB" \
+            python -m pytest tests/netsim/test_faults.py -k "${{ matrix.select }}" -v -s -p no:cacheprovider 2>&1 | tee netsim.log
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: Measured numbers
+        if: always()
+        run: grep '^MEASURE' netsim.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+  load:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clients-floods-storms
+            select: not soak
+          - name: soak-short
+            select: soak
+    name: load (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e ".[dev]"
+      - name: ${{ matrix.name }}
+        run: |
+          sudo -E env "PATH=$PATH" NETSIM_SOAK_S=180 NETSIM_SOAK_CSV="$PWD/soak.csv" \
+            python -m pytest tests/netsim/test_load.py -k "${{ matrix.select }}" -v -s -p no:cacheprovider 2>&1 | tee netsim.log
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: Measured numbers
+        if: always()
+        run: grep '^MEASURE' netsim.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.name == 'soak-short'
+        with:
+          name: soak-short-samples
+          path: soak.csv
+          if-no-files-found: ignore
