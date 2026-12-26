@@ -2,9 +2,12 @@
 
 The SDK carries text, so binary payloads are base64. Two kinds:
 
-* ``OPTAK1 <base64>``: one CoT event. The bytes are a flags byte (bit 0:
-  zlib) and a TAK Protocol Version 1 ``TakMessage`` with the whole detail in
-  ``xmlDetail``, so the detail crosses exactly as it was heard.
+* ``OPTAK1 <base64>``: one CoT event. The bytes are a flags byte and a TAK
+  Protocol Version 1 ``TakMessage`` (typed detail fields where the protocol
+  allows them, the rest in ``xmlDetail``). Flags: 0 = uncompressed, 1 = zlib,
+  2 = zlib with the preset dictionary ``ZDICT_V1`` below. The encoder picks
+  the smallest. The dictionary is part of the wire format: never change it,
+  add a ``ZDICT_V2`` with a new flag instead.
 * ``OPTAKC1 <json>``: gateway control (the hello that lets gateways find each
   other).
 
@@ -26,6 +29,24 @@ from .takproto import ProtoError, decode_message, encode_message
 COT_PREFIX = "OPTAK1 "
 CONTROL_PREFIX = "OPTAKC1 "
 FLAG_ZLIB = 0x01
+FLAG_ZDICT_V1 = 0x02
+
+#: Strings ATAK repeats in almost every GeoChat, marker, route and shape
+#: event. Frozen: part of the wire format.
+ZDICT_V1 = (
+    b'<__chat parent="RootContactGroup" groupOwner="false" messageId="" chatroom="All Chat Rooms" '
+    b'id="All Chat Rooms" senderCallsign=""><chatgrp uid0="" uid1="All Chat Rooms" id="All Chat Rooms" />'
+    b'</__chat><link uid="" type="a-f-G-U-C" relation="p-p" /><remarks source="BAO.F.ATAK." '
+    b'to="All Chat Rooms" time="" /><__serverdestination destinations="" /><marti><dest callsign="" />'
+    b'</marti><uid Droid="" /><usericon iconsetpath="COT_MAPPING_SPOTMAP/b-m-p-s-m/-1" /><color argb="-1" />'
+    b'<archive /><strokeColor value="" /><strokeWeight value="" /><fillColor value="" />'
+    b'<labels_on value="false" /><precisionlocation altsrc="GPS" geopointsrc="GPS" />'
+    b'<status readiness="true" /><link_attr planningmethod="Infil" color="-1" method="Driving" prefix="CP" '
+    b'type="Vehicle" stroke="3" direction="Infil" routetype="Primary" order="Ascending Check Points" />'
+    b'<__routeinfo><__navcues /></__routeinfo><shape><ellipse major="" minor="" angle="360" /></shape>'
+    b'<emergency type="911 Alert"></emergency>'
+    b"ATAK-CIVANDROID-GeoChat.h-g-i-g-om-gh-e9999999.0b-t-fa-f-G-U-Cb-m-p-s-m"
+)
 #: Smaller messages are not worth compressing.
 _COMPRESS_FROM = 160
 #: A decompressed payload larger than this is refused (zip-bomb guard).
@@ -36,14 +57,20 @@ class EnvelopeError(ValueError):
     pass
 
 
+def _deflate(raw: bytes, zdict: bytes | None) -> bytes:
+    c = zlib.compressobj(9, zdict=zdict) if zdict else zlib.compressobj(9)
+    return c.compress(raw) + c.flush()
+
+
 def encode_event(event: CotEvent) -> str:
-    raw = encode_message(event, structured=False)
-    flags = 0
+    raw = encode_message(event, structured=True)
+    best, flags = raw, 0
     if len(raw) >= _COMPRESS_FROM:
-        packed = zlib.compress(raw, 9)
-        if len(packed) < len(raw):
-            raw, flags = packed, FLAG_ZLIB
-    return COT_PREFIX + base64.b64encode(bytes([flags]) + raw).decode("ascii")
+        for flag, zdict in ((FLAG_ZLIB, None), (FLAG_ZDICT_V1, ZDICT_V1)):
+            packed = _deflate(raw, zdict)
+            if len(packed) < len(best):
+                best, flags = packed, flag
+    return COT_PREFIX + base64.b64encode(bytes([flags]) + best).decode("ascii")
 
 
 def decode_event(content: str) -> CotEvent:
@@ -56,11 +83,11 @@ def decode_event(content: str) -> CotEvent:
     if not blob:
         raise EnvelopeError("empty envelope")
     flags, body = blob[0], blob[1:]
-    if flags & ~FLAG_ZLIB:
+    if flags not in (0, FLAG_ZLIB, FLAG_ZDICT_V1):
         raise EnvelopeError(f"unknown flags 0x{flags:02x}")
-    if flags & FLAG_ZLIB:
+    if flags:
         try:
-            inflater = zlib.decompressobj()
+            inflater = zlib.decompressobj(zdict=ZDICT_V1) if flags == FLAG_ZDICT_V1 else zlib.decompressobj()
             body = inflater.decompress(body, MAX_INFLATED)
             if inflater.unconsumed_tail:
                 raise EnvelopeError("payload inflates past the limit")

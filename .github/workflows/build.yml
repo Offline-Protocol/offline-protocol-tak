@@ -28,6 +28,8 @@ jobs:
           /tmp/v/bin/pip install -q dist/*.whl
           /tmp/v/bin/op-tak-gateway --version
           /tmp/v/bin/op-tak-gateway selftest --timeout 60
+      - name: Run the README quickstart with the installed wheel
+        run: packaging/quickstart-check.sh /tmp/v/bin/op-tak-gateway "$PWD/examples/configs"
       - uses: actions/upload-artifact@v4
         with:
           name: python-package
@@ -59,6 +61,7 @@ jobs:
           "$bin" --version
           "$bin" check-config -c /tmp/unpack/*/examples/configs/field-kit.toml > /dev/null
           "$bin" selftest --timeout 60
+          packaging/quickstart-check.sh "$bin" "$(ls -d /tmp/unpack/*/examples/configs)"
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.arch }}

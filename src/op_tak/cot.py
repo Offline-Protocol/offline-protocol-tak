@@ -132,6 +132,19 @@ class CotEvent:
         tags = self.detail_element().find(FLOW_TAGS)
         return dict(tags.attrib) if tags is not None else {}
 
+    def addressed(self) -> bool:
+        """Whether the event is meant for particular people rather than everyone:
+        a ``<marti><dest>`` list, or a GeoChat to a person or a team rather than
+        All Chat Rooms. The gateway cannot route those, so by default it keeps
+        them off the mesh and off its other local clients."""
+        if not self.detail_xml or ("marti" not in self.detail_xml and "__chat" not in self.detail_xml):
+            return False
+        detail = self.detail_element()
+        if detail.find("marti/dest") is not None:
+            return True
+        chat = detail.find("__chat")
+        return chat is not None and chat.get("chatroom", "All Chat Rooms") != "All Chat Rooms"
+
     def crossed_gateway(self) -> bool:
         """Whether an Offline Protocol TAK gateway already emitted this event."""
         return any(k.startswith(FLOW_TAG_PREFIX) for k in self.flow_tags())

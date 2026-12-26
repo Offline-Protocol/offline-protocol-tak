@@ -119,6 +119,9 @@ class MeshSection:
     gateways: list[str] = field(default_factory=list)
     #: Learn gateways from neighbours that answer the gateway hello.
     learn_gateways: bool = True
+    #: When set, only these off1... addresses are accepted as gateways: CoT
+    #: and hellos from anyone else are ignored, and nothing is sent to them.
+    allowed_gateways: list[str] = field(default_factory=list)
     max_gateways: int = 64
     #: Send positions without acknowledgement over a live direct link.
     prefer_ephemeral: bool = True
@@ -223,6 +226,11 @@ class ForwardSection:
     dedup_max_entries: int = 100000
     #: Forward events another gateway already emitted (stamped flow tag).
     forward_foreign_gateway_traffic: bool = False
+    #: Events addressed to particular people (direct or team GeoChat, a
+    #: <marti><dest> list): "drop" keeps them off the mesh and off other local
+    #: clients (they still go to the TAK Server, which routes them);
+    #: "broadcast" delivers them to everyone on the far side.
+    addressed_events: str = "drop"
     #: Which local sources feed the mesh.
     from_multicast: bool = True
     from_tcp_clients: bool = True
@@ -390,9 +398,14 @@ def validate(cfg: Config) -> None:
     for i, peer in enumerate(cfg.mesh.peers):
         endpoint = peer.split("@", 1)[-1]
         host_port(endpoint, f"mesh.peers[{i}]", default_host="")
-    for i, gw in enumerate(cfg.mesh.gateways):
-        if not gw.startswith("off1"):
-            raise ConfigError(f"mesh.gateways[{i}]: {gw!r} is not an off1... address")
+    for key in ("gateways", "allowed_gateways"):
+        for i, gw in enumerate(getattr(cfg.mesh, key)):
+            if not gw.startswith("off1"):
+                raise ConfigError(f"mesh.{key}[{i}]: {gw!r} is not an off1... address")
+    if cfg.mesh.allowed_gateways:
+        outside = [g for g in cfg.mesh.gateways if g not in cfg.mesh.allowed_gateways]
+        if outside:
+            raise ConfigError(f"mesh.gateways lists {outside[0]}, which mesh.allowed_gateways does not allow")
     if cfg.mesh.relay_url and not cfg.mesh.relay_url.startswith(("ws://", "wss://")):
         raise ConfigError("mesh.relay_url: expected a ws:// or wss:// URL")
     if cfg.mesh.max_gateways < 1:
@@ -431,6 +444,8 @@ def validate(cfg: Config) -> None:
             raise ConfigError("server.key: required with server.cert")
         if cfg.server.reconnect_min <= 0 or cfg.server.reconnect_max < cfg.server.reconnect_min:
             raise ConfigError("server.reconnect_min/max: need 0 < min <= max")
+    if cfg.forward.addressed_events not in ("drop", "broadcast"):
+        raise ConfigError("forward.addressed_events: expected \"drop\" or \"broadcast\"")
     if cfg.forward.max_event_bytes < 256:
         raise ConfigError("forward.max_event_bytes: must be at least 256")
     if cfg.forward.max_event_bytes > 200_000:

@@ -47,8 +47,8 @@ async def test_every_allowed_vector_crosses_and_the_detail_is_intact(pair):
         assert got.type == e.type and got.time_ms == e.time_ms and got.stale_ms == e.stale_ms
         assert got.lat == e.lat and got.lon == e.lon
         # Same detail apart from the receiving gateway's flow tag.
-        tags = [c.tag for c in got.detail_element() if c.tag != "_flow-tags_"]
-        assert tags == [c.tag for c in e.detail_element()], n
+        tags = sorted(c.tag for c in got.detail_element() if c.tag != "_flow-tags_")
+        assert tags == sorted(c.tag for c in e.detail_element()), n
     await ca.close()
     await cb.close()
 
@@ -326,3 +326,114 @@ async def test_two_gateways_through_a_relay_that_is_not_a_gateway(tmp_path):
         await a.stop()
         await c.stop()
         await relay.close()
+
+
+async def test_gateways_out_of_range_learn_each_other_through_a_middle_gateway(tmp_path):
+    """A -- B -- C, all three gateways, nothing configured but the links. A and
+    C hear of each other in B's hello, then exchange events end to end across
+    B's engine. B also shows both on its own TAK side."""
+    from op_tak.gateway import Gateway
+    from op_tak.selftest import gateway_config
+
+    b = Gateway(gateway_config(tmp_path / "b", "bravo", []))
+    await b.start()
+    port = b.mesh.listen_port
+    a = Gateway(gateway_config(tmp_path / "a", "alpha", [f"127.0.0.1:{port}"]))
+    c = Gateway(gateway_config(tmp_path / "c", "charlie", [f"127.0.0.1:{port}"]))
+    await a.start()
+    await c.start()
+    try:
+        deadline = time.monotonic() + 60
+        def knows(x, y):
+            return any(g["address"] == y.mesh.address for g in x.mesh.status()["gateways"])
+        while time.monotonic() < deadline and not (knows(a, c) and knows(c, a)):
+            await asyncio.sleep(0.2)
+        assert knows(a, c) and knows(c, a), (a.mesh.status(), c.mesh.status())
+        assert c.mesh.address not in a.mesh.status()["peer_stream_connected"]
+        ca = await TakClient.connect(a.tcp.port)
+        cc = await TakClient.connect(c.tcp.port)
+        cb = await TakClient.connect(b.tcp.port)
+        chat = vector("geochat-all.xml", uid="GeoChat.A.All Chat Rooms.gossip")
+        ca.send(chat)
+        await cc.wait_for(lambda x: x.uid == chat.uid, 90)
+        await cb.wait_for(lambda x: x.uid == chat.uid, 30)
+        # B emitted it on its TAK side but did not send it on: C got it from A.
+        assert sum(1 for x in cc.received if x.uid == chat.uid) == 1
+        for client in (ca, cc, cb):
+            await client.close()
+    finally:
+        for gw in (a, c, b):
+            await gw.stop()
+
+
+async def test_gateways_find_each_other_over_dns_sd(tmp_path):
+    """No peers listed: each gateway advertises _offlineprotocol._tcp on the
+    host's network and dials what it finds (the SDK's LAN discovery)."""
+    from op_tak.gateway import Gateway
+    from op_tak.selftest import gateway_config
+
+    extra = {"mesh": {"listen": "0.0.0.0:0", "lan_discovery": True}}
+    a = Gateway(gateway_config(tmp_path / "a", "alpha", [], extra))
+    b = Gateway(gateway_config(tmp_path / "b", "bravo", [], extra))
+    await a.start()
+    await b.start()
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if Pair._knows(a, b) and Pair._knows(b, a):
+                break
+            await asyncio.sleep(0.2)
+        assert Pair._knows(a, b) and Pair._knows(b, a), (a.mesh.status(), b.mesh.status())
+        ca = await TakClient.connect(a.tcp.port)
+        cb = await TakClient.connect(b.tcp.port)
+        ca.send(vector("pli-atak.xml", uid="DNSSD-POS"))
+        await cb.wait_for(lambda x: x.uid == "DNSSD-POS", T)
+        await ca.close()
+        await cb.close()
+    finally:
+        await a.stop()
+        await b.stop()
+
+
+async def test_allowed_gateways_keeps_out_an_unlisted_gateway(tmp_path):
+    """A only accepts B. C dials A and greets it: A ignores C's traffic and
+    sends C nothing, while A and B work as usual."""
+    import argparse
+
+    from op_tak import cli
+    from op_tak.gateway import Gateway
+    from op_tak.selftest import gateway_config
+
+    # Learn B's address first, then restart A with the allowlist.
+    b = Gateway(gateway_config(tmp_path / "b", "bravo", []))
+    await b.start()
+    # The peer entry also pins B's address: the SDK closes the stream if the
+    # host at that endpoint proves a different one.
+    a = Gateway(gateway_config(tmp_path / "a", "alpha", [f"{b.mesh.address}@127.0.0.1:{b.mesh.listen_port}"],
+                               {"mesh": {"allowed_gateways": [b.mesh.address]}}))
+    await a.start()
+    c = Gateway(gateway_config(tmp_path / "c", "charlie", [f"127.0.0.1:{a.mesh.listen_port}"]))
+    await c.start()
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not (Pair._knows(a, b) and a.mesh.stats.rejected_sender > 0):
+            await asyncio.sleep(0.2)
+        assert Pair._knows(a, b), a.mesh.status()
+        assert a.mesh.stats.rejected_sender > 0, a.mesh.status()
+        assert all(g["address"] != c.mesh.address for g in a.mesh.status()["gateways"])
+        ca = await TakClient.connect(a.tcp.port)
+        cc = await TakClient.connect(c.tcp.port)
+        # The CLI's send command, as in the quickstart.
+        await cli._send(argparse.Namespace(to=f"127.0.0.1:{c.tcp.port}", uid="FROM-C", callsign="C",
+                                           lat=1.0, lon=2.0, chat=None))
+        await cli._send(argparse.Namespace(to=f"127.0.0.1:{b.tcp.port}", uid="FROM-B", callsign="B",
+                                           lat=1.0, lon=2.0, chat=None))
+        await ca.wait_for(lambda x: x.uid == "FROM-B", T)
+        await asyncio.sleep(2)
+        assert not any(x.uid == "FROM-C" for x in ca.received)
+        assert not any(x.uid == "FROM-B" for x in cc.received)
+        await ca.close()
+        await cc.close()
+    finally:
+        for gw in (c, a, b):
+            await gw.stop()

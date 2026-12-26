@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import binascii
+import contextlib
 import logging
 import os
 import secrets
@@ -38,8 +39,11 @@ from .envelope import (
 
 logger = logging.getLogger("op_tak.mesh")
 
-#: Re-send the hello to a neighbour at most this often.
+#: Re-send the hello to a gateway that already answered at most this often.
 HELLO_INTERVAL_S = 60.0
+#: Until a neighbour or listed gateway has answered, try again this often.
+HELLO_RETRY_S = 5.0
+HELLO_REMOTE_RETRY_S = 30.0
 CARRIER_START_TIMEOUT_S = 20.0
 
 OnEvent = Callable[[str, CotEvent, dict[str, Any]], None]
@@ -68,6 +72,7 @@ class MeshStats:
     received: int = 0
     received_bad: int = 0
     received_unencrypted: int = 0
+    rejected_sender: int = 0
     ignored_other: int = 0
     delivered: int = 0
     failed: int = 0
@@ -141,6 +146,7 @@ class SdkMesh:
         self._loop_thread: int | None = None
         self.address: str | None = None
         self.carriers: dict[str, str] = {}
+        self._hello_task: asyncio.Task[None] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -230,12 +236,18 @@ class SdkMesh:
         )
         for address in list(self.peers):
             self._send_hello(address)
+        self._hello_task = asyncio.ensure_future(self._hello_loop())
 
     @property
     def listen_port(self) -> int | None:
         return getattr(self._pm.peer_stream, "listen_port", None) if self._pm else None
 
     async def stop(self) -> None:
+        task, self._hello_task = self._hello_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
         if self._pm is not None:
             pm, self._pm = self._pm, None
             try:
@@ -269,7 +281,8 @@ class SdkMesh:
                 peer = event.get("peer_id")
                 if isinstance(peer, str) and peer:
                     self.neighbors.add(peer)
-                    self._maybe_hello(peer)
+                    if self.allowed(peer):
+                        self._maybe_hello(peer)
             elif etype == "neighbor_lost":
                 self.neighbors.discard(event.get("peer_id"))
             elif etype == "message_delivered":
@@ -286,10 +299,18 @@ class SdkMesh:
         if key is not None and self._outstanding.get(key) == message_id:
             del self._outstanding[key]
 
+    def allowed(self, address: str) -> bool:
+        allow = self.cfg.mesh.allowed_gateways
+        return not allow or address in allow
+
     def _on_message(self, event: dict[str, Any]) -> None:
         content = event.get("content")
         sender = event.get("sender")
         if not isinstance(content, str) or not isinstance(sender, str):
+            return
+        if content.startswith((COT_PREFIX, CONTROL_PREFIX)) and not self.allowed(sender):
+            self.stats.rejected_sender += 1
+            logger.warning("ignored a gateway message from %s, which mesh.allowed_gateways does not list", sender)
             return
         if content.startswith(COT_PREFIX):
             try:
@@ -325,7 +346,7 @@ class SdkMesh:
             self.stats.ignored_other += 1
 
     def _learn(self, address: str, proved: bool) -> GatewayPeer | None:
-        if address == self.address:
+        if address == self.address or not self.allowed(address):
             return None
         peer = self.peers.get(address)
         if peer is None:
@@ -341,22 +362,51 @@ class SdkMesh:
             logger.info("learned gateway %s (%s)", address, "proved" if proved else "named by another gateway")
             if not proved:
                 self._maybe_hello(address)
+        newly_proved = proved and not peer.proved
         peer.proved = peer.proved or proved
         peer.last_heard = time.time()
+        if newly_proved:
+            self._announce(except_for=address)
         self.peers.move_to_end(address)
         return peer
 
+    def _announce(self, except_for: str) -> None:
+        """A gateway just proved itself: tell the others, so gateways that are
+        not in range of each other learn each other's addresses."""
+        now = time.monotonic()
+        for address, p in self.peers.items():
+            if address in (except_for, self.address) or not p.proved:
+                continue
+            last = self._hello_at.get(address)
+            if last is None or now - last >= HELLO_RETRY_S:
+                self._send_hello(address, reply=True)
+
     def _maybe_hello(self, peer: str) -> None:
-        last = self._hello_at.get(peer, 0.0)
-        if time.monotonic() - last >= HELLO_INTERVAL_S:
+        last = self._hello_at.get(peer)
+        known = self.peers.get(peer)
+        if known is not None and known.proved:
+            interval = HELLO_INTERVAL_S
+        elif peer in self.neighbors:
+            interval = HELLO_RETRY_S
+        else:
+            interval = HELLO_REMOTE_RETRY_S  # listed or named, but not in range: each hello waits in the queue
+        if last is None or time.monotonic() - last >= interval:
             self._send_hello(peer)
+
+    async def _hello_loop(self) -> None:
+        """Keep greeting neighbours and listed gateways that have not answered:
+        a hello sent before the session formed, or lost, is not the last word."""
+        while True:
+            await asyncio.sleep(HELLO_RETRY_S)
+            for peer in list(self.neighbors) + [a for a, p in self.peers.items() if not p.proved]:
+                if peer != self.address and self.allowed(peer):
+                    self._maybe_hello(peer)
 
     def _send_hello(self, peer: str, reply: bool = False) -> None:
         if self._pm is None:
             return
         from offline_protocol_sdk.offline_protocol import MessagePriority, SendMessageOptions
 
-        self._hello_at[peer] = time.monotonic()
         known = [a for a, p in self.peers.items() if p.proved or p.static][:32]
         hello = Hello(self.gateway_uid, self.callsign, __version__, known=known, reply=reply)
         try:
@@ -369,13 +419,14 @@ class SdkMesh:
                 ),
             )
             self.stats.hellos_sent += 1
+            self._hello_at[peer] = time.monotonic()
         except Exception as exc:
-            logger.debug("hello to %s failed: %s", peer, exc)
+            logger.info("hello to %s not sent yet: %s", peer, exc)
 
     # -- sending -------------------------------------------------------------
 
     def targets(self) -> list[str]:
-        return [a for a in self.peers if a != self.address]
+        return [a for a in self.peers if a != self.address and self.allowed(a)]
 
     def send_event(self, event: CotEvent, rule: Rule) -> int:
         """Fan one event out to every known gateway. Returns how many took it."""

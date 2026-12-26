@@ -49,7 +49,7 @@ def test_allowlist_dedup_and_update():
     newer = replace(e, time_ms=e.time_ms + 1000, stale_ms=e.stale_ms + 1000)
     assert p.admit_local(newer).forward
     ping = vector("ping.xml")
-    assert p.admit_local(ping).reason == "type_not_allowed"
+    assert p.admit_local(ping).reason == "control"
 
 
 def test_stale_is_dropped_both_ways():
@@ -102,3 +102,25 @@ def test_counters():
     p.admit_local(e)
     p.admit_local(e)
     assert p.counters["to_mesh.forwarded"] == 1 and p.counters["to_mesh.duplicate"] == 1
+
+
+def test_addressed_events_stay_off_the_mesh_by_default():
+    p, _ = make()
+    e = vector("geochat-all.xml")
+    direct = replace(e, uid="dm", detail_xml=e.detail_xml.replace('chatroom="All Chat Rooms"', 'chatroom="Bob"'))
+    assert direct.addressed()
+    assert p.admit_local(direct).reason == "addressed"
+    marti = replace(e, uid="m2", detail_xml=e.detail_xml + '<marti><dest callsign="Bob"/></marti>')
+    assert marti.addressed() and p.admit_local(marti).reason == "addressed"
+    assert not e.addressed() and p.admit_local(e).forward
+    p2, _ = make({"forward": {"addressed_events": "broadcast"}})
+    assert p2.admit_local(direct).forward
+
+
+def test_control_and_pings_never_cross_even_with_a_catch_all_rule():
+    p, _ = make({"forward": {"rules": [{"name": "all", "types": ["*"]}]}})
+    for t in ("t-x-c-t", "t-x-c-t-r", "t-x-takp-v", "t-x-takp-q"):
+        e = replace(vector("pli-atak.xml"), type=t, uid=f"ctl-{t}")
+        assert p.admit_local(e).reason == "control"
+    delete = replace(vector("pli-atak.xml"), type="t-x-d-d", uid="del-1")
+    assert p.admit_local(delete).forward
