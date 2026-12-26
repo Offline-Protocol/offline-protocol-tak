@@ -384,6 +384,12 @@ class Gateway:
             "scheduler": {"queued": len(self.scheduler), **self.scheduler.counters},
             "gateway": dict(self.counters),
             "replay_cache": len(self.replay),
+            "caches": {
+                "local_dedup": len(self.hub),
+                "policy_dedup": len(self.policy.dedup),
+                "newest_per_uid": len(self.policy._latest),
+                "last_sent": len(self.policy._last_sent),
+            },
             "multicast": self.multicast.counters if self.multicast else None,
             "tcp": self.tcp.status() if self.tcp else None,
             "tls": self.tls.status() if self.tls else None,

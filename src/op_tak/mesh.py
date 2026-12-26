@@ -600,4 +600,23 @@ class SdkMesh:
                 for p in self.peers.values()
             ],
             "stats": {k: v for k, v in self.stats.__dict__.items() if k != "extra"},
+            "queues": self._queue_sizes(),
         }
+
+    def _queue_sizes(self) -> dict[str, int]:
+        """Sizes of the gateway's and the SDK's outgoing queues, for /status."""
+        out = {"superseding_index": len(self._outstanding)}
+        if self._pm is None:
+            return out
+        protocol = self._pm.protocol
+        for name, getter in (
+            ("sdk_retry_queue", lambda: protocol.get_retry_queue_size()),
+            ("sdk_pending_acks", lambda: protocol.get_pending_ack_count()),
+            ("sdk_custody_held", lambda: protocol.get_custody_stats().held),
+            ("sdk_relay_queued", lambda: protocol.get_mesh_relay_stats().queued),
+        ):
+            try:
+                out[name] = int(getter())
+            except Exception:
+                pass
+        return out
