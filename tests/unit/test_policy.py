@@ -124,3 +124,12 @@ def test_control_and_pings_never_cross_even_with_a_catch_all_rule():
         assert p.admit_local(e).reason == "control"
     delete = replace(vector("pli-atak.xml"), type="t-x-d-d", uid="del-1")
     assert p.admit_local(delete).forward
+
+
+def test_mesh_events_obey_the_receivers_addressed_setting():
+    p, _ = make()
+    e = vector("geochat-all.xml")
+    direct = replace(e, uid="dm-in", detail_xml=e.detail_xml.replace('chatroom="All Chat Rooms"', 'chatroom="Bob"'))
+    assert p.admit_mesh(direct).reason == "addressed"
+    p2, _ = make({"forward": {"addressed_events": "broadcast"}})
+    assert p2.admit_mesh(direct).forward

@@ -63,10 +63,11 @@ Each gateway:
 3. Sends each event to every other gateway it knows by its `off1...` mesh
    address. The Offline Protocol SDK encrypts it end to end (MLS), carries it
    across whatever devices are in between, and holds it while no path exists
-   (until the event goes stale).
+   (until the event goes stale or reaches the rule's `max_age`).
 4. On the other side, writes the event to that side's multicast groups, its
    connected TAK clients and its TAK Server, stamped so no gateway sends it
-   back.
+   back. A TAK client that connects later is shown the newest position,
+   marker, route and drawing for each uid, as TAK Server does.
 
 Gateways find each other on a LAN with DNS-SD, or from a list of peer
 endpoints, and learn gateways further away from each other's greetings.
@@ -75,22 +76,30 @@ endpoints, and learn gateways further away from each other's greetings.
 ## Quickstart (about 10 minutes)
 
 Two gateways on one computer, joined only by the mesh, with a test client
-on each side. Linux or macOS with Python 3.11 or later. The example
-configs are in `examples/configs` in this repository and in the release
-archives.
+on each side. Linux or macOS with Python 3.11 or later, and the GitHub CLI
+(`gh`) signed in with access to this repository, because releases are
+private for now.
 
 ```bash
-# 1. Install (from a release asset; see Install below for the other options)
+# 1. Download the wheel from the release and install it
+gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p '*.whl'
 python3 -m venv ~/op-tak && . ~/op-tak/bin/activate
-pip install offline_protocol_tak-0.1.0-py3-none-any.whl
+pip install offline_protocol_tak-0.1.1-py3-none-any.whl
 
 # 2. Check the install: two gateways in one process pass a position and a chat
 op-tak-gateway selftest
 
-# 3. Start side A and side B in two terminals
-op-tak-gateway run -c examples/configs/lab-loopback-a.toml
-op-tak-gateway run -c examples/configs/lab-loopback-b.toml
+# 3. Write the two example configs, then start side A and side B in two terminals
+mkdir -p ~/op-tak-lab && cd ~/op-tak-lab
+op-tak-gateway example lab-loopback-a > lab-a.toml
+op-tak-gateway example lab-loopback-b > lab-b.toml
+op-tak-gateway run -c lab-a.toml        # terminal 1
+op-tak-gateway run -c lab-b.toml        # terminal 2 (cd ~/op-tak-lab first)
 ```
+
+The example configs ship inside the wheel and the binary
+(`op-tak-gateway example` lists them), and are also in
+[examples/configs](examples/configs) and in the release archives.
 
 Side A serves TAK clients on `127.0.0.1:8087` and side B on
 `127.0.0.1:8097`. Multicast is off in these two configs, so the only path
@@ -110,8 +119,9 @@ op-tak-gateway send --to 127.0.0.1:8087 --callsign QS-1 --uid QUICKSTART-1
 op-tak-gateway send --to 127.0.0.1:8087 --chat "hello from side A"
 ```
 
-Both events print in the `watch` window on side B. CI runs these exact steps
-against the wheel and both binaries (`packaging/quickstart-check.sh`). To try
+Both events print in the `watch` window on side B. CI runs these steps
+against the wheel (with the configs written by `op-tak-gateway example`) and
+against both binaries (`packaging/quickstart-check.sh`). To try
 it with real TAK clients, point ATAK or WinTAK at side A's endpoint (see
 [Connect TAK clients](#connect-tak-clients)) and another at side B's.
 
@@ -123,12 +133,15 @@ recipes in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
 | Option | When to use it | How |
 |--------|----------------|-----|
-| Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | Download `op-tak-gateway-0.1.0-linux-<arch>.tar.gz` from the release, unpack, run `./op-tak-gateway selftest` |
-| Python wheel | Any Linux or macOS host with Python 3.11+ | `pip install offline_protocol_tak-0.1.0-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
+| Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | `gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
+| Python wheel | Any Linux or macOS host with Python 3.11+ | `gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.1-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
 | Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` so multicast reaches the phones' Wi-Fi |
 | From source | Development | `pip install -e '.[dev]'` |
 
-Releases are attached to this repository's GitHub Releases. Nothing is
+Releases are attached to this repository's GitHub Releases, which are
+private: you need read access to the repository, and `gh auth login` (or
+the Releases page in a browser). Check downloads against `SHA256SUMS` from
+the same release (`sha256sum -c SHA256SUMS --ignore-missing`). Nothing is
 published to PyPI or a container registry yet.
 
 The SDK's Linux wheels need glibc 2.34 or later (Debian 12, Ubuntu 22.04,
@@ -168,10 +181,13 @@ One TOML file, every option optional. The ones you are most likely to set:
 | `mesh.listen` | `0.0.0.0:7878` | Peer-stream listener other gateways dial |
 | `mesh.peers` | `[]` | Peer-stream endpoints to dial (`host:port`) |
 | `mesh.lan_discovery` | `true` | Find other gateways on the LAN over DNS-SD |
-| `mesh.gateways` | `[]` | `off1...` addresses of gateways that are not in range |
+| `mesh.gateways` | `[]` | `off1...` addresses of gateways that are not in range (never expire) |
+| `mesh.allowed_gateways` | `[]` | The only gateways accepted. Empty means any gateway that greets this one; `run` and `check-config` warn about that |
+| `mesh.gateway_expiry` | `30m` | Forget a learned gateway that has been silent this long |
 | `multicast.interface` | system default | IPv4 address of the interface the phones are on |
 | `tcp.listen` | `0.0.0.0:8087` | Streaming endpoint for TAK clients |
 | `server.enabled` | `false` | Uplink to a TAK Server (TLS, client certificate or PKCS#12) |
+| `local.replay_to_new_clients` | `true` | Show a client that connects the newest SA per uid (`local.replay_types`) |
 | `forward.rules` | positions, chat, emergency, casevac, markers, routes, drawings | What crosses the mesh, how often, at what priority |
 
 Every option, with defaults and examples: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
@@ -189,23 +205,47 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   (see [examples/configs/field-kit.toml](examples/configs/field-kit.toml)).
   Each event is sent once per other gateway, so traffic grows with the
   number of gateways.
-- **Latency.** On a LAN or a fast IP link an event crosses in well under a
-  second (the CI tests measure this on loopback and Docker networks). Over
-  Bluetooth hops, several seconds per hop is normal. Positions are rate
-  limited on purpose, so a moving user updates at most every
+- **Latency.** On a LAN or a fast IP link an event normally crosses in
+  well under a second; in CI on loopback, events queued while the far
+  gateway was down reached it about a tenth of a second after it came
+  back. No test asserts a latency figure, and none has been measured over
+  radios. Over Bluetooth hops, expect several seconds per hop. Positions
+  are rate limited on purpose, so a moving user updates at most every
   `min_interval` on the far side.
 - **Store and forward.** When no path exists, the SDK holds reliable events
   until they go stale or reach the rule's `max_age` (2 minutes for
   positions, 24 hours for chat by default), then drops them. Positions that
-  a newer one replaces are withdrawn before they are sent.
+  a newer one replaces are withdrawn before they are sent. The queue is
+  sealed in `state_dir` and survives a restart of the sending gateway. A
+  learned gateway that is silent for `mesh.gateway_expiry` (30 minutes) is
+  dropped and stops being queued for until it says hello again; list a
+  site in `mesh.gateways` to keep queueing for it through longer outages.
+  The SDK queue is bounded (200 messages per gateway, 2000 in all, oldest
+  dropped first).
+- **Clients that connect later.** A TAK client that connects to the TCP or
+  TLS endpoint gets the newest unexpired position, marker, route, drawing
+  and emergency per uid at once (`local.replay_types`). GeoChat is not
+  replayed by default, so a chat that arrived before a client connected is
+  not shown to it; add `"b-t-f"` to `replay_types` if it should be.
+  Multicast listeners get no replay.
 - **What not to send.** Video, imagery, data packages and mission packages
   (the Marti HTTP API is not bridged), high-rate sensor or ADS-B/AIS feeds,
   and large KML/shape layers. The default size limit is 16 KB per event.
 - **Addressing.** The gateway does not do TAK Server's per-user and per-team
   routing. Events addressed to particular people (a direct or team GeoChat,
-  a `<marti><dest>` list) are kept off the mesh by default; set
-  `forward.addressed_events = "broadcast"` only if everyone on the far side
-  may read them.
+  a `<marti><dest>` list) are kept off the mesh by default, and also are
+  not passed between this gateway's own clients: they go only to the TAK
+  Server uplink, which routes them. With no uplink, a direct or team chat
+  between two clients of the same gateway is dropped (counted as
+  `local.addressed_not_bridged`); use All Chat Rooms instead. Set
+  `forward.addressed_events = "broadcast"` only if everyone may read them,
+  on both the sending and the receiving gateway: each applies its own
+  setting.
+- **Idle connections.** The TCP endpoint takes up to `tcp.max_clients` (64)
+  connections and closes one only after `tcp.idle_timeout` (5 minutes) of
+  silence, so a host on the network can hold every slot with idle
+  connections. Keep the endpoint on a network you trust, or use the TLS
+  endpoint with client certificates.
 - **Clocks.** Stale handling uses each gateway's clock. Keep gateways on
   GPS or NTP time; a clock minutes off will drop or keep the wrong events.
 - **Not included.** An ATAK plugin, TAK Server federation, data package
@@ -231,10 +271,21 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   mesh and greets it is accepted as a peer, and receives your side's
   forwarded traffic. For anything beyond a trial, set
   `mesh.allowed_gateways` to the `off1...` addresses of your own gateways
-  (print each with `op-tak-gateway address`). Gateway messages from any
-  other address are then ignored and counted (`rejected_sender`), and
-  nothing is sent to it. The SDK still relays other devices' encrypted
-  traffic, which it cannot read.
+  (print each with `op-tak-gateway address`, or read `mesh.address` from
+  `/status` on a running one). Gateway messages from any other address are
+  then ignored and counted (`rejected_sender`), and nothing is sent to it.
+  The SDK still relays other devices' encrypted traffic, which it cannot
+  read. `run` and `check-config` print a warning while the list is empty.
+- **The peer set.** Only gateways that answered a hello (and the ones you
+  list) get events. Addresses that another gateway merely names get a
+  hello, never traffic, and at most 16 such hints are kept at a time, so a
+  hostile hello cannot make your gateway send your traffic to made-up
+  addresses or push real gateways out of the set.
+- **Input checks.** Every event, from the LAN, a client, the TAK Server or
+  another gateway, is checked when it is parsed: XML without entity
+  expansion, coordinates within range, finite numbers, sane times, and
+  nesting at most 32 levels deep. A bad event is dropped and counted
+  (`rx_bad`), and the connection it came on stays open.
 - **On the local network.** The TAK side has the security TAK has on a LAN:
   SA multicast and the TCP endpoint are unauthenticated and unencrypted, as
   they are between TAK clients today. Anyone who can reach port 8087 can
@@ -255,13 +306,26 @@ Every item below runs in GitHub Actions on every push and pull request
 (workflows `build` and `release`).
 
 - [`unit`] On Python 3.11, 3.12 and 3.13: CoT XML parsing and writing
-  (including refused entity expansion), TAK Protocol Version 1 encoding
+  (including refused entity expansion), refusal of impossible input in
+  XML and protobuf alike (latitude and longitude out of range, NaN and
+  infinite numbers in the point and in typed detail fields, out-of-range
+  times, nesting 5000 levels deep), a client that sends such events
+  keeping its connection while its next good event crosses, an event one
+  client cannot be written to not stopping the others, TAK Protocol Version 1 encoding
   checked both ways against `takproto` on Google's protobuf runtime (mesh
   and stream framing, every typed detail field), the stream splitter for
   mixed XML and protobuf, duplicate suppression, stale and size limits, the
   allowlist, out-of-order positions, flow tags and loop prevention,
-  addressed-event handling, control types never crossing, the gateway
-  peer set (proving, hints, the allowlist, bounds), the scheduler (priority, coalescing of
+  addressed-event handling (including the receiver applying its own
+  setting), control types never crossing, the gateway peer set (proving;
+  hints getting no traffic until they answer; at most 16 hints per hello
+  and 16 kept; hints never evicting proved gateways; expiry of quiet
+  gateways and old hints; keepalive hellos; static gateways never
+  expiring), the replay of recent SA to a client that connects later (and
+  not of chat, not of stale events, and not when turned off), the
+  multicast echo filter, the `mesh.allowed_gateways` warning in
+  `check-config`, the bundled example configs matching `examples/configs`,
+  the scheduler (priority, coalescing of
   positions, per-rule and global rate limits, queue limit), the mesh
   envelope (including a zip-bomb refusal), configuration validation of every
   example file, the local hub, TakControl negotiation, and the status
@@ -280,7 +344,12 @@ Every item below runs in GitHub Actions on every push and pull request
   where the outer two learn each other from the middle one; discovery
   over DNS-SD with no peers listed; and `mesh.allowed_gateways` with an
   address-pinned peer, where an unlisted third gateway that connects is
-  ignored and sent nothing.
+  ignored and sent nothing. Store and forward: with gateway B stopped,
+  gateway A queues a chat and a position, a newer position withdraws the
+  queued one (`superseded_cancelled`), and when B restarts with the same
+  state it receives the chat and only the newer position, and a TAK client
+  that connects to B afterwards is shown both through the replay; and a
+  chat queued while B is down survives a restart of A and still reaches B.
 - [`interop`] Two TAK sites on separate Docker networks with no route
   between them, and a third network shared only by the two gateways. Side A
   has PyTAK clients; side B has PyTAK clients and a taky TAK server (TLS,
@@ -293,14 +362,23 @@ Every item below runs in GitHub Actions on every push and pull request
   cross; that a route, a circle and a 911 alert cross; that the same event
   sent five times over multicast and TCP arrives once on each side B
   client; that stale events, unknown types and pings stay on side A; that a
-  taky user's chat and position reach side A through the uplink; and that
-  every mesh message was MLS-encrypted.
+  taky user's chat and position reach side A through the uplink; that a
+  PyTAK client that connects to gateway B after the events crossed is
+  shown the marker, route and drawing but not the chat; and that every
+  mesh message was MLS-encrypted.
 - [`build`] The wheel installs in a clean environment, passes
   `op-tak-gateway selftest`, and runs the README quickstart
-  (`packaging/quickstart-check.sh`: two gateway processes, `send` into side
-  A, `watch` on side B). Standalone binaries are built on x86_64 and arm64
-  Linux runners, and each one passes `selftest` and the quickstart on its
-  own architecture.
+  (`packaging/quickstart-check.sh`: configs written with
+  `op-tak-gateway example`, two gateway processes, `send` into side A,
+  `watch` on side B). The sdist is checked to carry the examples and docs.
+  Standalone binaries are built on x86_64 and arm64 Linux runners, and each
+  one passes `selftest` and the quickstart on its own architecture, then is
+  installed as a systemd service exactly as
+  [docs/INTEGRATION.md](docs/INTEGRATION.md#run-it-as-a-service) says
+  (`packaging/systemd-check.sh`): the service runs as `op-tak`, can read
+  its configuration but not the store key file, answers `/health`, logs
+  the `allowed_gateways` warning, and keeps its mesh address across a
+  restart.
 
 ## Not yet tested
 
@@ -317,6 +395,15 @@ Every item below runs in GitHub Actions on every push and pull request
   with the `cryptography` library).
 - Long runs (days), many gateways (more than three), many clients, and
   loss or reordering on the link between gateways.
+- Outages longer than `mesh.gateway_expiry` end to end (the expiry and
+  keepalive logic is unit tested with a fake clock), and the SDK queue
+  bounds (200 per gateway, 2000 in all) being reached.
+- Latency and throughput figures. No test asserts how fast an event
+  crosses.
+- The TCP endpoint under many idle or hostile connections (see
+  [Limits](#limits)).
+- The systemd unit with the wheel installed in a virtualenv (CI installs
+  the standalone binary), and on distributions other than Ubuntu 22.04.
 - macOS and Windows hosts. The gateway was run on macOS (Apple Silicon) by
   hand during development; CI runs Linux only. Windows is not supported.
 - The container image on hosts other than the GitHub Linux runners.

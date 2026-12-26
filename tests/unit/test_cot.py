@@ -1,7 +1,8 @@
 import pytest
 from helpers import vector, vector_bytes
 
-from op_tak.cot import CotError, format_time, parse_time, parse_xml
+from op_tak import codec, takproto
+from op_tak.cot import MAX_DEPTH, CotError, format_time, parse_time, parse_xml
 
 
 def test_parses_the_atak_position_vector():
@@ -83,3 +84,114 @@ def test_stale():
     assert not e.is_stale()
     assert e.is_stale(now=e.stale_ms)
     assert e.is_stale(now=e.stale_ms - 1000, margin_ms=2000)
+
+
+EVENT = (
+    "<event version='2.0' uid='x' type='a-f-G' time='2020-01-01T00:00:00Z' "
+    "start='2020-01-01T00:00:00Z' stale='2020-01-01T00:01:00Z' how='m-g'>"
+    "<point lat='{lat}' lon='{lon}' hae='{hae}' ce='{ce}' le='{le}'/>{detail}</event>"
+)
+
+
+def event_xml(lat="1", lon="2", hae="0", ce="9999999", le="9999999", detail=""):
+    return EVENT.format(lat=lat, lon=lon, hae=hae, ce=ce, le=le, detail=detail).encode()
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        {"lat": "999"},
+        {"lat": "-90.0001"},
+        {"lon": "-999"},
+        {"lon": "180.5"},
+        {"lat": "nan"},
+        {"lon": "inf"},
+        {"hae": "nan"},
+        {"hae": "-inf"},
+        {"ce": "inf"},
+        {"le": "NaN"},
+        {"hae": "1e300"},
+        {"ce": "-1e200"},
+    ],
+)
+def test_refuses_impossible_coordinates(point):
+    with pytest.raises(CotError):
+        parse_xml(event_xml(**point))
+    # The same through the datagram decoder: a DecodeError, nothing else.
+    with pytest.raises(codec.DecodeError):
+        codec.decode_datagram(event_xml(**point))
+
+
+def test_accepts_the_edges_and_the_unknown_value():
+    e = parse_xml(event_xml(lat="-90", lon="180", hae="9999999.0", ce="9999999", le="0"))
+    assert (e.lat, e.lon, e.hae) == (-90.0, 180.0, 9999999.0)
+    assert parse_xml(e.to_xml()).lat == -90.0
+
+
+def test_refuses_deep_nesting_without_recursion_errors():
+    deep = "<a>" * 5000 + "</a>" * 5000
+    with pytest.raises(CotError):
+        parse_xml(event_xml(detail=f"<detail>{deep}</detail>"))
+    with pytest.raises(codec.DecodeError):
+        codec.decode_stream_item("xml", event_xml(detail=f"<detail>{deep}</detail>"))
+    ok = "<a>" * (MAX_DEPTH - 3) + "</a>" * (MAX_DEPTH - 3)
+    e = parse_xml(event_xml(detail=f"<detail>{ok}</detail>"))
+    assert e.with_flow_tag("gw").crossed_gateway()
+
+
+def test_refuses_out_of_range_times():
+    with pytest.raises(CotError):
+        parse_xml(event_xml().replace(b"time='2020-01-01T00:00:00Z'", b"time='1900-01-01T00:00:00Z'"))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"lat": float("nan")},
+        {"lat": 999.0},
+        {"lon": -999.0},
+        {"hae": float("inf")},
+        {"ce": float("-inf")},
+        {"le": float("nan")},
+        {"time_ms": 2**62},
+        {"stale_ms": 2**62},
+        {"detail_xml": "<a>" * 5000 + "</a>" * 5000},
+        {"detail_xml": "<unclosed>"},
+    ],
+)
+def test_protobuf_input_is_checked_the_same_way(fields):
+    body = takproto.encode_message(_with(parse_xml(event_xml()), fields), structured=False)
+    with pytest.raises(takproto.ProtoError):
+        takproto.decode_message(body)
+    with pytest.raises(codec.DecodeError):
+        codec.decode_stream_item("proto", body)
+
+
+def _with(e, fields):
+    for k, v in fields.items():
+        setattr(e, k, v)
+    return e
+
+
+def test_non_finite_numbers_in_a_typed_detail_field_are_refused():
+    import struct
+
+    # A track whose speed is NaN, written straight into the typed field.
+    track = b"\x09" + struct.pack("<d", float("nan"))
+    detail = b"\x3a" + takproto.encode_varint(len(track)) + track  # field 7, length-delimited
+    e = parse_xml(event_xml())
+    good = takproto.encode_message(e, structured=False)
+    # Re-encode with the detail field appended inside cotEvent.
+    body = takproto._msg(2, takproto._get(takproto._fields(good), 2, "msg") + takproto._msg(15, detail, True), True)
+    with pytest.raises(takproto.ProtoError):
+        takproto.decode_message(body)
+    # From XML, a non-finite speed stays in xmlDetail rather than the typed field.
+    nan_track = parse_xml(event_xml(detail='<detail><track speed="nan" course="1"/></detail>'))
+    again, _ = takproto.decode_message(takproto.encode_message(nan_track))
+    assert 'speed="nan"' in again.detail_xml
+
+
+def test_writing_never_raises_on_odd_numbers():
+    from op_tak.cot import _num
+
+    assert _num(float("nan")) == "nan" and _num(float("inf")) == "inf" and _num(2.0) == "2.0"

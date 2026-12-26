@@ -50,7 +50,13 @@ flowchart LR
    sends something on the uplink. The gateway decodes XML or TAK
    protobuf (mesh framing on multicast, stream framing on TCP), whichever
    it is, per message. Anything that does not parse is counted and
-   dropped; on a stream, garbage closes that connection.
+   dropped; on a stream, garbage closes that connection. Parsing also
+   refuses events no TAK client could place: a latitude outside -90 to 90,
+   a longitude outside -180 to 180, NaN or infinite numbers, a height or
+   error larger than 100,000 km, times before 1970 or after the year 9999,
+   and elements nested more than 32 levels deep. XML and protobuf input
+   get the same checks, so a bad event is refused where it enters and
+   never reaches the mesh or another gateway.
 2. **Local hub.** The `(uid, time)` pair is checked against the hub's
    duplicate memory, so the same event heard on multicast and on TCP is
    handled once. The gateway then bridges it between its own local
@@ -119,14 +125,34 @@ flowchart LR
    should never happen, and CI checks the counter stays at zero.
 2. The sender becomes a proved gateway (it holds the key for its address).
 3. `Policy.admit_mesh` runs the same checks as above (rules, stale,
-   duplicates, size, order), with the receiving gateway's own rules. Each
-   gateway decides for itself what it accepts.
+   duplicates, size, order), with the receiving gateway's own rules,
+   including its own `forward.addressed_events`: a sender set to
+   `"broadcast"` cannot push direct or team chat onto a receiver set to
+   `"drop"`. Each gateway decides for itself what it accepts. Every
+   envelope is decoded with the same checks as local input, so an event
+   another gateway should not have sent is refused here too.
 4. The event is stamped with this gateway's uid in `_flow-tags_` and
    written to multicast (chat to the chat group, everything else to the SA
    group), to every TCP and TLS client, and to the TAK Server, according to
    `[forward].to_*`. Its `(uid, time)` goes into the hub's duplicate
    memory, so hearing it back from the LAN (multicast loopback, or a client
-   that re-sends it) does nothing.
+   that re-sends it) does nothing. Writing to one output cannot fail the
+   others: an event that one client's encoding cannot carry is counted
+   (`tx_errors`) and skipped for that client only.
+
+## Clients that connect later
+
+TAK Server shows a client that connects the recent picture at once. The
+gateway does the same for its TCP and TLS endpoints: it keeps the newest
+unexpired event per uid that it has passed to local clients (from the
+mesh, the LAN, other clients or the TAK Server), and writes them to a
+client as soon as it connects, before anything new. By default that is
+positions, markers, routes, drawings, emergencies and CASEVAC
+(`local.replay_types`), at most `local.replay_max_events` (1000) events,
+oldest out first. GeoChat is left out by default, because a chat log is not
+a picture; add `"b-t-f"` to `replay_types` to include it. Stale events are
+never replayed. Multicast listeners get no replay: the next SA from each
+device reaches them anyway.
 
 ## How gateways find each other
 
@@ -143,11 +169,24 @@ flowchart LR
   range, and is never added to the forwarding set.
 - **Learning.** Addresses named in a hello are added as unproved hints and
   greeted (every 30 seconds until they answer, since such a hello may
-  have to wait in store and forward). When a gateway proves itself, the
-  others are told, so gateways that are never in range of each other
-  learn of each other through a gateway in the middle.
+  have to wait in store and forward). A hint gets hellos only, never
+  events, until it answers and so proves it is a gateway. At most 16
+  addresses are taken from one hello and at most 16 unanswered hints are
+  kept; a hint that has not answered in 10 minutes is dropped, and a hint
+  never pushes a gateway that answered out of the peer set. When a gateway
+  proves itself, the others are told, so gateways that are never in range
+  of each other learn of each other through a gateway in the middle.
+- **Forgetting.** A learned gateway not heard from for
+  `mesh.gateway_expiry` (30 minutes by default) is dropped and no longer
+  gets events. To tell a quiet gateway from a gone one, the gateway greets
+  each learned gateway it has not heard from in a quarter of that time
+  (at least once a minute), and the answer keeps it. A dropped gateway is
+  learned again from its next hello. Events already queued for it stay
+  in the SDK's queue until they expire.
 - **Static.** `mesh.gateways` lists addresses to forward to regardless,
-  for gateways that no other gateway will name.
+  for gateways that no other gateway will name. Listed gateways never
+  expire, so for a site that may be dark for hours, list it here to keep
+  queueing for it.
 
 Every gateway sends each event straight to every other gateway it knows.
 Events are not relayed gateway to gateway; the SDK does the multi-hop
@@ -163,9 +202,10 @@ There are three layers:
 1. **Hub memory** (`(uid, time)`, per gateway): the same event heard on
    several local inputs is processed once, and an event this gateway
    emitted is not taken in again.
-2. **Policy memory** (`(uid, time)`, separate for each direction): the same
-   event never crosses twice, even if a TAK Server replays its stored
-   events on reconnect. Entries last at least `dedup_window`, and until the
+2. **Policy memory** (`(uid, time)`, one memory shared by both directions):
+   the same event never crosses twice, even if a TAK Server replays its
+   stored events on reconnect, and an event that came in from the mesh is
+   not sent back out to it if a local client repeats it. Entries last at least `dedup_window`, and until the
    event's stale time if that is later (at most 24 hours), so replays of
    long-lived markers are caught.
 3. **Flow tags**: every event a gateway brings off the mesh carries
@@ -195,13 +235,14 @@ has worked numbers.
 
 | What fails | What happens |
 |------------|--------------|
-| The link between gateways | The SDK holds reliable events (chat, markers, emergencies) and delivers them when a path returns, unless they have gone stale or passed `max_age`. Positions in the queue are replaced by newer ones, so after a long gap the far side gets the current picture, not a replay |
-| A gateway restarts | Its identity and the SDK's pending queue survive in `state_dir`. The duplicate memory does not, so the first replay from a TAK Server after a restart may send events again; receivers drop them if they still remember them |
+| The link between gateways | The SDK holds reliable events (chat, markers, emergencies) and delivers them when a path returns, unless they have gone stale or passed `max_age`. Positions in the queue are replaced by newer ones: the queued older one is withdrawn (`superseded_cancelled`), so after a gap the far side gets the current picture, not a replay. CI tests this: with the far gateway stopped, a chat and two positions are queued, and after it restarts it gets the chat and only the newer position |
+| A gateway restarts | Its identity and the SDK's pending queue survive in `state_dir`; CI tests that a chat queued before the sending gateway restarts is still delivered. The duplicate memory and the replay cache do not survive, so the first replay from a TAK Server after a restart may send events again; receivers drop them if they still remember them |
+| A gateway stays silent past `mesh.gateway_expiry` | It is dropped from the peer set (unless listed in `mesh.gateways`) and new events stop being queued for it. It is learned again from its next hello |
 | A TAK client disconnects | It is removed. Its events already admitted keep going |
 | A slow TAK client | Writes to it are buffered up to 1 MiB, then the gateway drops events for that client (`tx_dropped`) rather than block the others |
 | The TAK Server goes away | The link reconnects with backoff (`reconnect_min` to `reconnect_max`). Events for the server are not queued while it is down; the server's own clients catch up from the server |
 | One mesh carrier does not start (no Bluetooth adapter, relay down) | Logged, shown in `/status` under `mesh.carriers`, and the others run. If none start, the gateway exits with an error |
-| Malformed or hostile input | XML is parsed with `defusedxml` (no entity expansion, no external entities). A stream message over 1 MiB closes that connection, and events over `max_event_bytes` are never forwarded. Compressed mesh payloads are refused if they inflate past 256 KiB. Unknown envelope versions are refused |
+| Malformed or hostile input | XML is parsed with `defusedxml` (no entity expansion, no external entities). Impossible coordinates, non-finite numbers, out-of-range times and nesting deeper than 32 levels are refused at parse time, for XML and protobuf alike. A stream message over 512 KiB closes that connection, and events over `max_event_bytes` are never forwarded. Compressed mesh payloads are refused if they inflate past 256 KiB. Unknown envelope versions are refused. An unexpected error while handling one event is logged and counted (`rx_errors`), and the connection stays open |
 | Clock skew | Events are judged stale by the receiving gateway's clock. A gateway minutes behind will drop fresh events as stale; keep clocks on GPS or NTP |
 
 ## The wire format between gateways

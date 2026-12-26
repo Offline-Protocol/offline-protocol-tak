@@ -13,7 +13,7 @@ import signal
 import sys
 
 from . import __version__
-from .config import ConfigError, load
+from .config import ConfigError, config_warnings, load
 
 
 def _setup_logging(level: str) -> None:
@@ -126,6 +126,22 @@ async def _watch(args) -> int:
     return 1
 
 
+def example_names() -> list[str]:
+    from importlib.resources import files
+
+    folder = files("op_tak") / "examples"
+    return sorted(f.name[: -len(".toml")] for f in folder.iterdir() if f.name.endswith(".toml"))
+
+
+def example_text(name: str) -> str:
+    from importlib.resources import files
+
+    name = name.removesuffix(".toml")
+    if name not in example_names():
+        raise KeyError(name)
+    return (files("op_tak") / "examples" / f"{name}.toml").read_text(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="op-tak-gateway",
@@ -140,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     p_addr = sub.add_parser("address", help="print this gateway's off1... mesh address")
     p_addr.add_argument("-c", "--config", help="TOML configuration file")
     sub.add_parser("keygen", help="print a new random store key (64 hex digits)")
+    p_example = sub.add_parser("example", help="print a bundled example configuration (no name: list them)")
+    p_example.add_argument("name", nargs="?")
     p_self = sub.add_parser("selftest", help="run two gateways over loopback and pass a position and a chat")
     p_self.add_argument("--timeout", type=float, default=60.0)
     p_send = sub.add_parser("send", help="send a test position (or --chat TEXT) to a TAK TCP endpoint")
@@ -158,6 +176,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "keygen":
         print(secrets.token_bytes(32).hex())
+        return 0
+    if args.command == "example":
+        if not args.name:
+            print("\n".join(example_names()))
+            return 0
+        try:
+            sys.stdout.write(example_text(args.name))
+        except KeyError:
+            print(f"no example named {args.name!r}; choose one of: {', '.join(example_names())}", file=sys.stderr)
+            return 2
         return 0
     if args.command in ("send", "watch"):
         try:
@@ -184,9 +212,14 @@ def main(argv: list[str] | None = None) -> int:
         from dataclasses import asdict
 
         print(json.dumps(asdict(cfg), indent=2, default=str))
+        for warning in config_warnings(cfg):
+            print(f"warning: {warning}", file=sys.stderr)
         print(f"configuration OK: {cfg.source}", file=sys.stderr)
         return 0
     _setup_logging(cfg.gateway.log_level)
+    if args.command == "run":
+        for warning in config_warnings(cfg):
+            logging.getLogger("op_tak").warning("%s", warning)
     if args.command == "address":
         return asyncio.run(_address(cfg))
     try:

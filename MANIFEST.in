@@ -1,0 +1,6 @@
+include LICENSE README.md CHANGELOG.md CONTRIBUTING.md
+recursive-include examples *.toml
+recursive-include docs *.md
+exclude docs/RELEASE-CHECKLIST.md
+recursive-include deploy *
+recursive-include src/op_tak/examples *.toml

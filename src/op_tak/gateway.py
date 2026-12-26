@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fnmatch
 import heapq
 import itertools
 import logging
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -16,7 +18,7 @@ from . import __version__
 from .config import Config, Rule
 from .cot import CotEvent, now_ms
 from .policy import Counters, DedupCache, Policy, TokenBucket
-from .tak_io import Multicast, ServerLink, StreamListener, server_ssl_context
+from .tak_io import Multicast, ServerLink, StreamConnection, StreamListener, server_ssl_context
 
 logger = logging.getLogger("op_tak.gateway")
 
@@ -185,6 +187,9 @@ class Gateway:
         self.counters = Counters()
         self.started_at = 0.0
         self.status_server: Any = None
+        #: Newest event per uid passed to local clients, replayed to a client
+        #: that connects later (as TAK Server replays recent SA).
+        self.replay: OrderedDict[str, CotEvent] = OrderedDict()
 
     @property
     def mesh(self) -> Mesh:
@@ -213,7 +218,7 @@ class Gateway:
             self.tcp = StreamListener(
                 cfg.tcp.listen, "tcp", self.on_local_event, self._gateway_uid,
                 offer_protobuf=cfg.tcp.offer_protobuf, max_clients=cfg.tcp.max_clients,
-                idle_timeout=cfg.tcp.idle_timeout,
+                idle_timeout=cfg.tcp.idle_timeout, on_open=self._replay_to,
             )
             await self.tcp.start()
         if cfg.tls_listen.enabled:
@@ -221,6 +226,7 @@ class Gateway:
                 cfg.tls_listen.listen, "tls", self.on_local_event, self._gateway_uid,
                 offer_protobuf=cfg.tls_listen.offer_protobuf, max_clients=cfg.tls_listen.max_clients,
                 idle_timeout=cfg.tls_listen.idle_timeout, ssl_context=server_ssl_context(cfg.tls_listen),
+                on_open=self._replay_to,
             )
             await self.tls.start()
         if cfg.server.enabled:
@@ -297,9 +303,43 @@ class Gateway:
             self._to_server(event)
 
     def _to_clients(self, event: CotEvent, exclude: Any = None) -> None:
+        self._remember_for_replay(event)
         for listener in (self.tcp, self.tls):
             if listener is not None:
                 listener.broadcast(event, exclude=exclude)
+
+    # -- replay to clients that connect later --------------------------------
+
+    def _replayable(self, event: CotEvent) -> bool:
+        local = self.cfg.local
+        if not local.replay_to_new_clients or local.replay_max_events <= 0:
+            return False
+        if event.type.startswith("t-x-") or event.addressed():
+            return False
+        return any(fnmatch.fnmatchcase(event.type, pattern) for pattern in local.replay_types)
+
+    def _remember_for_replay(self, event: CotEvent) -> None:
+        if not self._replayable(event):
+            return
+        current = self.replay.get(event.uid)
+        if current is not None and current.time_ms > event.time_ms:
+            return  # an older copy arriving late
+        self.replay[event.uid] = event
+        self.replay.move_to_end(event.uid)
+        while len(self.replay) > self.cfg.local.replay_max_events:
+            self.replay.popitem(last=False)
+
+    def _replay_to(self, conn: StreamConnection) -> None:
+        now = now_ms()
+        sent = 0
+        for uid, event in list(self.replay.items()):
+            if event.is_stale(now):
+                del self.replay[uid]
+                continue
+            conn.write_event(event)
+            sent += 1
+        if sent:
+            self.counters.inc("local.replayed", sent)
 
     def _to_server(self, event: CotEvent) -> None:
         if self.server is not None and self.cfg.server.direction in ("both", "to_server"):
@@ -343,6 +383,7 @@ class Gateway:
             "policy": dict(self.policy.counters),
             "scheduler": {"queued": len(self.scheduler), **self.scheduler.counters},
             "gateway": dict(self.counters),
+            "replay_cache": len(self.replay),
             "multicast": self.multicast.counters if self.multicast else None,
             "tcp": self.tcp.status() if self.tcp else None,
             "tls": self.tls.status() if self.tls else None,

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import os
 import socket
 import ssl
 import struct
 import tempfile
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,9 @@ logger = logging.getLogger("op_tak.tak")
 OnLocal = Callable[[CotEvent, str, Any], None]
 
 PING_INTERVAL_S = 30.0
+#: How many of our own recent multicast datagrams we remember, to recognise
+#: them when the group loops them back.
+OWN_DATAGRAMS = 256
 MAX_STREAM_MESSAGE = 512 * 1024
 WRITE_BUFFER_LIMIT = 1 << 20
 
@@ -57,8 +62,12 @@ class Multicast:
         self.on_event = on_event
         self._transports: list[asyncio.DatagramTransport] = []
         self._tx: socket.socket | None = None
-        self.counters: dict[str, int] = {"rx": 0, "rx_bad": 0, "tx": 0, "tx_errors": 0}
+        self.counters: dict[str, int] = {"rx": 0, "rx_bad": 0, "rx_errors": 0, "tx": 0, "tx_errors": 0}
         self._own_ports: set[int] = set()
+        #: Digests of datagrams we sent recently. A datagram is our own echo
+        #: only when it comes from our send port and matches one of these,
+        #: so another host that happens to use the same port is still heard.
+        self._own_digests: OrderedDict[bytes, None] = OrderedDict()
 
     def _iface(self) -> str:
         return self.cfg.interface or "0.0.0.0"
@@ -111,8 +120,20 @@ class Multicast:
             self.cfg.output_format,
         )
 
+    @staticmethod
+    def _digest(data: bytes) -> bytes:
+        return hashlib.blake2b(data, digest_size=16).digest()
+
+    def _remember_own(self, data: bytes) -> None:
+        self._own_digests[self._digest(data)] = None
+        while len(self._own_digests) > OWN_DATAGRAMS:
+            self._own_digests.popitem(last=False)
+
+    def _is_own_echo(self, data: bytes, addr: tuple[str, int]) -> bool:
+        return addr[1] in self._own_ports and self._digest(data) in self._own_digests
+
     def _datagram(self, data: bytes, addr: tuple[str, int], name: str) -> None:
-        if addr[1] in self._own_ports:
+        if self._is_own_echo(data, addr):
             return  # our own transmission looped back
         try:
             event = codec.decode_datagram(data)
@@ -123,7 +144,11 @@ class Multicast:
         if event is None:
             return
         self.counters["rx"] += 1
-        self.on_event(event, "multicast", None)
+        try:
+            self.on_event(event, "multicast", None)
+        except Exception:
+            self.counters["rx_errors"] += 1
+            logger.exception("handling a datagram from %s failed", addr)
 
     def send(self, event: CotEvent) -> None:
         if self._tx is None:
@@ -132,8 +157,14 @@ class Multicast:
         if not target:
             return
         host, port = host_port(target, "multicast")
-        data = codec.encode_for_mesh_lan(event, self.cfg.output_format)
         try:
+            data = codec.encode_for_mesh_lan(event, self.cfg.output_format)
+        except Exception as exc:
+            self.counters["tx_errors"] += 1
+            logger.warning("could not encode %s for multicast: %s", event.uid, exc)
+            return
+        try:
+            self._remember_own(data)
             self._tx.sendto(data, (host, port))
             self.counters["tx"] += 1
         except OSError as exc:
@@ -172,7 +203,9 @@ class StreamConnection:
         offer_protobuf: bool = True,
         use_protobuf: bool = True,
         idle_timeout: float = 300.0,
+        on_open: Callable[[StreamConnection], None] | None = None,
     ) -> None:
+        self.on_open = on_open
         self.reader = reader
         self.writer = writer
         self.name = name
@@ -186,7 +219,7 @@ class StreamConnection:
         self.protobuf = False
         self._pending_switch = False
         self.closed = asyncio.Event()
-        self.counters = {"rx": 0, "rx_bad": 0, "tx": 0, "tx_dropped": 0}
+        self.counters = {"rx": 0, "rx_bad": 0, "rx_errors": 0, "tx": 0, "tx_dropped": 0, "tx_errors": 0}
         self.peer_uid = ""
 
     def write_event(self, event: CotEvent) -> None:
@@ -196,7 +229,14 @@ class StreamConnection:
         if transport.get_write_buffer_size() > WRITE_BUFFER_LIMIT:
             self.counters["tx_dropped"] += 1
             return
-        self.writer.write(codec.encode_for_stream(event, self.protobuf))
+        try:
+            data = codec.encode_for_stream(event, self.protobuf)
+        except Exception as exc:
+            # One event that cannot be written must not stop the others.
+            self.counters["tx_errors"] += 1
+            logger.warning("%s: could not encode %s: %s", self.name, event.uid, exc)
+            return
+        self.writer.write(data)
         self.counters["tx"] += 1
 
     async def run(self) -> None:
@@ -205,6 +245,11 @@ class StreamConnection:
         try:
             if self.role == "server" and self.offer_protobuf:
                 self.write_event(codec.protocol_support(self._uid()))
+            if self.on_open is not None:
+                try:
+                    self.on_open(self)
+                except Exception:
+                    logger.exception("%s: on-connect handling failed", self.name)
             if self.role == "client":
                 ping_task = asyncio.ensure_future(self._pinger())
             while True:
@@ -263,7 +308,12 @@ class StreamConnection:
         if not self.peer_uid and etype.startswith("a-"):
             self.peer_uid = event.uid
         self.counters["rx"] += 1
-        self.on_event(event, self.source, self)
+        try:
+            self.on_event(event, self.source, self)
+        except Exception:
+            # A bug in handling one event must not close the client's connection.
+            self.counters["rx_errors"] += 1
+            logger.exception("%s: handling %s failed", self.name, event.uid)
 
     def _control(self, event: CotEvent) -> None:
         if event.type == "t-x-takp-q" and self.role == "server":
@@ -298,7 +348,9 @@ class StreamListener:
         max_clients: int,
         idle_timeout: float,
         ssl_context: ssl.SSLContext | None = None,
+        on_open: Callable[[StreamConnection], None] | None = None,
     ) -> None:
+        self.on_open = on_open
         self.listen = listen
         self.source = source
         self.on_event = on_event
@@ -335,6 +387,7 @@ class StreamListener:
             role="server",
             offer_protobuf=self.offer_protobuf,
             idle_timeout=self.idle_timeout,
+            on_open=self.on_open,
         )
         self.clients.add(conn)
         logger.info("%s client connected: %s", self.source, peer)

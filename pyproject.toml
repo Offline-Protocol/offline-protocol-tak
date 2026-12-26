@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "offline-protocol-tak"
-version = "0.1.0"
+version = "0.1.1"
 description = "Gateway that carries TAK Cursor-on-Target traffic (ATAK, iTAK, WinTAK, TAK Server) over the Offline Protocol mesh when there is no shared network."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -45,7 +45,7 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-op_tak = ["py.typed"]
+op_tak = ["py.typed", "examples/*.toml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

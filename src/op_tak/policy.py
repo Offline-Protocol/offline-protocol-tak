@@ -168,7 +168,12 @@ class Policy:
         return self._count(self._common(event, "to_mesh"), "to_mesh")
 
     def admit_mesh(self, event: CotEvent) -> Verdict:
-        """An event from the mesh, before it goes to TAK clients."""
+        """An event from the mesh, before it goes to TAK clients.
+
+        The receiver applies its own ``addressed_events`` setting too, so a
+        sender set to "broadcast" cannot override a receiver set to "drop"."""
+        if self.cfg.forward.addressed_events == "drop" and event.addressed():
+            return self._count(Verdict(False, "addressed"), "from_mesh")
         return self._count(self._common(event, "from_mesh"), "from_mesh")
 
     def note_emitted(self, event: CotEvent) -> None:

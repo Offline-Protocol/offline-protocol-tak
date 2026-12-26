@@ -123,6 +123,9 @@ class MeshSection:
     #: and hellos from anyone else are ignored, and nothing is sent to them.
     allowed_gateways: list[str] = field(default_factory=list)
     max_gateways: int = 64
+    #: Forget a learned gateway not heard from for this long (0 = never).
+    #: Gateways listed in ``gateways`` never expire.
+    gateway_expiry: float = 1800.0
     #: Send positions without acknowledgement over a live direct link.
     prefer_ephemeral: bool = True
     initial_ttl: int = 5
@@ -214,6 +217,16 @@ class LocalSection:
     server_to_local: bool = True
     #: LAN and client events go to the TAK Server.
     local_to_server: bool = True
+    #: A TAK client that connects to the TCP/TLS endpoint first gets the
+    #: newest unexpired event for each uid the gateway has passed to clients,
+    #: as TAK Server does with recent SA.
+    replay_to_new_clients: bool = True
+    #: CoT types kept for that replay (GeoChat is left out by default).
+    replay_types: list[str] = field(
+        default_factory=lambda: ["a-*", "b-m-p-*", "b-m-r", "u-d-*", "u-rb-a", "b-a-o-*", "b-a-g", "b-r-f-h-c"]
+    )
+    #: Most events kept for the replay; the oldest goes first.
+    replay_max_events: int = 1000
 
 
 @dataclass
@@ -262,6 +275,7 @@ class Config:
 
 
 _DURATIONS = {
+    "MeshSection": {"gateway_expiry"},
     "TcpSection": {"idle_timeout"},
     "TlsListenSection": {"idle_timeout"},
     "ServerSection": {"reconnect_min", "reconnect_max"},
@@ -375,6 +389,8 @@ def load(path: str | os.PathLike[str] | None) -> Config:
             data = tomllib.load(fh)
     except FileNotFoundError:
         raise ConfigError(f"{p}: no such file") from None
+    except OSError as exc:
+        raise ConfigError(f"{p}: cannot read it ({exc.strerror or exc})") from None
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{p}: {exc}") from None
     cfg = from_dict(data, str(p))
@@ -414,6 +430,10 @@ def validate(cfg: Config) -> None:
         raise ConfigError("mesh.initial_ttl: must be between 1 and 16")
     if cfg.mesh.queue_limit < 1:
         raise ConfigError("mesh.queue_limit: must be at least 1")
+    if 0 < cfg.mesh.gateway_expiry < 120:
+        raise ConfigError("mesh.gateway_expiry: use 0 (never) or at least 2m")
+    if cfg.local.replay_max_events < 0:
+        raise ConfigError("local.replay_max_events: must not be negative")
     if cfg.multicast.enabled:
         for key in ("group", "chat_group"):
             value = getattr(cfg.multicast, key)
@@ -456,3 +476,16 @@ def validate(cfg: Config) -> None:
         raise ConfigError("gateway.log_level: expected debug, info, warning or error")
     if cfg.gateway.status_listen:
         host_port(cfg.gateway.status_listen, "gateway.status_listen", default_host="127.0.0.1")
+
+
+def config_warnings(cfg: Config) -> list[str]:
+    """Settings that run but that an operator should know about."""
+    out: list[str] = []
+    m = cfg.mesh
+    if not m.allowed_gateways and (m.listen or m.lan_discovery or m.peers or m.ble or m.relay_url):
+        out.append(
+            "mesh.allowed_gateways is empty: any Offline Protocol gateway that reaches this one "
+            "(over the mesh listener, LAN discovery, Bluetooth or a relay) and sends it a hello will "
+            "receive the SA and chat it forwards. List your own gateways' off1... addresses to restrict it."
+        )
+    return out

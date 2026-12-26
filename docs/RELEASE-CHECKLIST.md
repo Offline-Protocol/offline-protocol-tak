@@ -26,7 +26,7 @@ every item in "Before public distribution" is done.
 
 ## Before public distribution
 
-None of these are done for 0.1.0.
+None of these are done for 0.1.0 or 0.1.1.
 
 - [ ] **Founder approval** for making the repository public and for each
       distribution channel.

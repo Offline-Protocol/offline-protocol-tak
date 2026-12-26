@@ -221,6 +221,17 @@ def test_tak_server_users_reach_side_a_through_the_uplink():
     wait_for("a-mcast-sa", "IOP-SRV-USER")  # the server user's position too
 
 
+def test_a_tak_client_that_connects_later_is_shown_recent_markers_but_not_old_chat():
+    """Replay of recent SA: a PyTAK client that connects to gw-b after the
+    events crossed still gets the newest marker, route and drawing."""
+    listen("tools-b", "b-tcp-late", "tcp", f"{GW_B}:8087")
+    for uid in ("IOP-MARKER-PROTO", "IOP-ROUTE", "IOP-CIRCLE"):
+        assert wait_for("b-tcp-late", uid)["flow_tagged"]
+    time.sleep(2)
+    never("b-tcp-late", "GeoChat.IOP-A.All Chat Rooms.chat-1")
+    assert status("tools-b", GW_B)["gateway"].get("local.replayed", 0) >= 3
+
+
 def test_counters_after_the_run():
     a = status("tools-a", GW_A)
     b = status("tools-b", GW_B)

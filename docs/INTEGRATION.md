@@ -26,16 +26,19 @@ On every gateway host:
 
 1. Install the gateway (README, [Install](../README.md#install)) and run
    `op-tak-gateway selftest`. It must print `"ok": true`.
-2. Create the state directory and a store key:
+2. Write `gateway.toml` from one of the recipes (`op-tak-gateway example
+   minimal > gateway.toml` is a starting point), then check it with
+   `op-tak-gateway check-config -c gateway.toml`. Read the warnings it
+   prints.
+3. Install it as a service ([Run it as a service](#run-it-as-a-service)).
+   That creates the `op-tak` user, `/etc/op-tak` and a store key.
+4. Note the gateway's address. On a running gateway:
    ```bash
-   sudo install -d -m 0700 -o op-tak /var/lib/op-tak
-   op-tak-gateway keygen    # keep this secret; it seals the gateway's identity
+   curl -s http://127.0.0.1:8088/status | python3 -c 'import json,sys;print(json.load(sys.stdin)["mesh"]["address"])'
    ```
-3. Write `/etc/op-tak/gateway.toml` from one of the recipes, then
-   `op-tak-gateway check-config -c /etc/op-tak/gateway.toml`.
-4. Note the gateway's address with `op-tak-gateway address -c
-   /etc/op-tak/gateway.toml` (with the same `OP_TAK_STORE_KEY` set). You
-   need it for `mesh.allowed_gateways` on the other gateways.
+   It is also in the log line `running; mesh address off1...`. You need it
+   for `mesh.allowed_gateways` on the other gateways. Then add the other
+   gateways' addresses to this one's `mesh.allowed_gateways` and restart it.
 5. Open the ports the recipe uses: 7878/tcp between gateways (peer
    streams), 5353/udp on the LAN if you use DNS-SD discovery, 8087/tcp
    (and 8089/tcp for TLS) for TAK clients, and let multicast through on the
@@ -235,19 +238,50 @@ well as everything from the mesh.
 
 ## Run it as a service
 
-The systemd unit is in [deploy/systemd/op-tak-gateway.service](../deploy/systemd/op-tak-gateway.service):
+The systemd unit is in [deploy/systemd/op-tak-gateway.service](../deploy/systemd/op-tak-gateway.service).
+From the unpacked release directory (it holds `op-tak-gateway` and
+`deploy/`), with your `gateway.toml` next to it:
 
 ```bash
+cp deploy/systemd/op-tak-gateway.service .
 sudo useradd --system --home /var/lib/op-tak --create-home op-tak
 sudo install -m 0755 op-tak-gateway /usr/local/bin/
-sudo install -d -m 0750 /etc/op-tak
-sudo cp gateway.toml /etc/op-tak/
+sudo install -d -m 0750 -g op-tak /etc/op-tak
+sudo install -m 0640 -g op-tak gateway.toml /etc/op-tak/
 sudo install -m 0600 /dev/null /etc/op-tak/store-key.env
 echo "OP_TAK_STORE_KEY=$(op-tak-gateway keygen)" | sudo tee /etc/op-tak/store-key.env >/dev/null
 sudo cp op-tak-gateway.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now op-tak-gateway
 journalctl -u op-tak-gateway -f
 ```
+
+`/etc/op-tak` and `gateway.toml` belong to group `op-tak`, so the service
+can read them and other users cannot. `store-key.env` stays readable by
+root only: systemd reads it before it starts the gateway as `op-tak`. Put
+certificates and PKCS#12 bundles in `/etc/op-tak/certs` the same way:
+
+```bash
+sudo install -d -m 0750 -g op-tak /etc/op-tak/certs
+sudo install -m 0640 -g op-tak tak-ca.pem op-tak-gateway.p12 /etc/op-tak/certs/
+```
+
+After editing `/etc/op-tak/gateway.toml`, run `sudo systemctl restart
+op-tak-gateway`. CI runs the commands above on Ubuntu 22.04 (x86_64 and
+arm64) with the release binary and checks that the service runs as
+`op-tak`, reads its configuration, cannot read the key file, and keeps its
+mesh address across a restart (`packaging/systemd-check.sh`).
+
+With the Python wheel instead of the binary, install it in a virtualenv
+that the service can read and link the command into place (this variant is
+not run in CI):
+
+```bash
+sudo python3 -m venv /opt/op-tak
+sudo /opt/op-tak/bin/pip install offline_protocol_tak-0.1.1-py3-none-any.whl
+sudo ln -s /opt/op-tak/bin/op-tak-gateway /usr/local/bin/op-tak-gateway
+```
+
+and skip the `install -m 0755 op-tak-gateway` line.
 
 Back up `/etc/op-tak/store-key.env` and `/var/lib/op-tak` together. One
 without the other is useless.

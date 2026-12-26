@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Runs the README quickstart step by step against an installed gateway and
 # fails unless the position and the chat sent into side A come out of side B.
-#   packaging/quickstart-check.sh /path/to/op-tak-gateway /path/to/examples/configs
+#   packaging/quickstart-check.sh /path/to/op-tak-gateway [/path/to/examples/configs]
+# Without a configs directory it writes them with `op-tak-gateway example`,
+# as a user who has only the wheel does.
 set -euo pipefail
 gw="$1"
-configs="$2"
+configs="${2:-}"
 work="$(mktemp -d)"
 pids=()
 cleanup() {
@@ -15,7 +17,12 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-cp "$configs"/lab-loopback-a.toml "$configs"/lab-loopback-b.toml "$work/"
+if [ -n "$configs" ]; then
+  cp "$configs"/lab-loopback-a.toml "$configs"/lab-loopback-b.toml "$work/"
+else
+  "$gw" example lab-loopback-a > "$work/lab-loopback-a.toml"
+  "$gw" example lab-loopback-b > "$work/lab-loopback-b.toml"
+fi
 cd "$work"
 
 "$gw" run -c lab-loopback-a.toml > a.log 2>&1 & pids+=($!)

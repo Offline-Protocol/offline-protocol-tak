@@ -28,8 +28,15 @@ jobs:
           /tmp/v/bin/pip install -q dist/*.whl
           /tmp/v/bin/op-tak-gateway --version
           /tmp/v/bin/op-tak-gateway selftest --timeout 60
-      - name: Run the README quickstart with the installed wheel
-        run: packaging/quickstart-check.sh /tmp/v/bin/op-tak-gateway "$PWD/examples/configs"
+      - name: Run the README quickstart with the installed wheel (configs from `op-tak-gateway example`)
+        run: packaging/quickstart-check.sh /tmp/v/bin/op-tak-gateway
+      - name: The sdist carries the examples and docs, not the internal checklist
+        run: |
+          tar -tzf dist/*.tar.gz > sdist.txt
+          grep -q 'examples/configs/minimal.toml' sdist.txt
+          grep -q 'docs/INTEGRATION.md' sdist.txt
+          grep -q 'src/op_tak/examples/lab-loopback-a.toml' sdist.txt
+          ! grep -q 'RELEASE-CHECKLIST' sdist.txt
       - uses: actions/upload-artifact@v4
         with:
           name: python-package
@@ -62,6 +69,9 @@ jobs:
           "$bin" check-config -c /tmp/unpack/*/examples/configs/field-kit.toml > /dev/null
           "$bin" selftest --timeout 60
           packaging/quickstart-check.sh "$bin" "$(ls -d /tmp/unpack/*/examples/configs)"
+          packaging/quickstart-check.sh "$bin"
+      - name: Install as a systemd service exactly as docs/INTEGRATION.md says, on ${{ matrix.arch }}
+        run: packaging/systemd-check.sh "$(ls /tmp/unpack/*/op-tak-gateway)" "$(ls -d /tmp/unpack/*/)"
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.arch }}

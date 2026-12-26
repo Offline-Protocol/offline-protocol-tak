@@ -1,10 +1,18 @@
-# systemd unit for the gateway.
+# systemd unit for the gateway. Install (CI runs these exact steps,
+# packaging/systemd-check.sh):
 #   sudo useradd --system --home /var/lib/op-tak --create-home op-tak
 #   sudo install -m 0755 op-tak-gateway /usr/local/bin/
-#   sudo install -d -m 0750 /etc/op-tak && sudo cp gateway.toml /etc/op-tak/
+#   sudo install -d -m 0750 -g op-tak /etc/op-tak
+#   sudo install -m 0640 -g op-tak gateway.toml /etc/op-tak/
 #   sudo install -m 0600 /dev/null /etc/op-tak/store-key.env
 #   echo "OP_TAK_STORE_KEY=$(op-tak-gateway keygen)" | sudo tee /etc/op-tak/store-key.env >/dev/null
-#   sudo cp op-tak-gateway.service /etc/systemd/system/ && sudo systemctl enable --now op-tak-gateway
+#   sudo cp op-tak-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now op-tak-gateway
+# /etc/op-tak and gateway.toml are group op-tak so the service can read
+# them; store-key.env stays root-only (systemd reads it before dropping to
+# op-tak). Certificates go in /etc/op-tak/certs the same way:
+#   sudo install -d -m 0750 -g op-tak /etc/op-tak/certs
+#   sudo install -m 0640 -g op-tak tak-ca.pem op-tak-gateway.p12 /etc/op-tak/certs/
 [Unit]
 Description=Offline Protocol TAK gateway
 After=network-online.target

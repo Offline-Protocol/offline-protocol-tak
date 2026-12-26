@@ -1,0 +1,32 @@
+# A gateway at the command post: bridges the mesh to a TAK Server over TLS
+# with a client certificate, and serves the local LAN too.
+
+[gateway]
+name = "cp-uplink"
+callsign = "CP-UPLINK"
+state_dir = "/var/lib/op-tak"
+
+[mesh]
+listen = "0.0.0.0:7878"
+lan_discovery = true
+
+[server]
+enabled = true
+host = "tak.example.internal"
+port = 8089
+tls = true
+# The CA that signed the server certificate (the TAK Server truststore, as PEM).
+ca = "/etc/op-tak/certs/tak-ca.pem"
+# Either a PEM certificate and key...
+cert = "/etc/op-tak/certs/gateway.pem"
+key = "/etc/op-tak/certs/gateway.key"
+# ...or the PKCS#12 bundle TAK Server issues (then leave cert and key empty):
+# p12 = "/etc/op-tak/certs/gateway.p12"
+# p12_password_env = "OP_TAK_P12_PASSWORD"
+direction = "both"
+use_protobuf = true
+
+[local]
+# The server already fans out to its own clients; do not echo its whole
+# picture onto the command-post LAN unless you want that.
+server_to_local = false
