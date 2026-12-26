@@ -121,7 +121,7 @@ def test_unproved_hints_are_bounded_and_go_first():
 def test_quiet_gateways_and_old_hints_expire_but_static_ones_stay():
     m, _ = mesh(gateways=[B], gateway_expiry="20m")
     m._handle(msg(A, Hello("gw-a", "A", "", known=[C]).encode()))
-    now = time.time()
+    now = time.monotonic()
     m._expire(now + 300)
     assert A in m.peers and C in m.peers
     m._expire(now + mesh_mod.HINT_EXPIRY_S + 1)
@@ -134,7 +134,7 @@ def test_quiet_gateways_and_old_hints_expire_but_static_ones_stay():
 def test_expiry_zero_keeps_learned_gateways():
     m, _ = mesh(gateway_expiry=0)
     m._handle(msg(A, encode_event(vector("pli-atak.xml"))))
-    m._expire(time.time() + 10 * 86400)
+    m._expire(time.monotonic() + 10 * 86400)
     assert A in m.peers
 
 
@@ -143,9 +143,9 @@ def test_keepalive_greets_a_gateway_that_went_quiet():
     sent = []
     m._send_hello = lambda peer, reply=False: sent.append(peer)
     m._handle(msg(A, encode_event(vector("pli-atak.xml"))))
-    m._keepalive(time.time() + 60)
+    m._keepalive(time.monotonic() + 60)
     assert sent == []
-    m._keepalive(time.time() + m._keepalive_interval() + 1)
+    m._keepalive(time.monotonic() + m._keepalive_interval() + 1)
     assert sent == [A]
 
 

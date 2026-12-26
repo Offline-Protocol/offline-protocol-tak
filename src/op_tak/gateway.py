@@ -22,6 +22,9 @@ from .tak_io import Multicast, ServerLink, StreamConnection, StreamListener, ser
 
 logger = logging.getLogger("op_tak.gateway")
 
+#: How often the replay cache is written to disk when it has changed.
+REPLAY_SAVE_S = 5.0
+
 PRIORITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
@@ -77,16 +80,28 @@ class Scheduler:
         self._wake.set()
 
     def _enforce_limit(self) -> None:
+        """Over the limit, drop the least important waiting event: lowest
+        priority first; at equal priority a position (it will be replaced by
+        the next one anyway) before a reliable event; then the oldest."""
         limit = self.cfg.mesh.queue_limit
         while len(self) > limit:
-            # Drop the least important waiting reliable event, else the oldest position.
+            heap_victim = None
             if self._heap:
-                worst = max(range(len(self._heap)), key=lambda i: (self._heap[i][0], -self._heap[i][1]))
-                self._heap.pop(worst)
-                heapq.heapify(self._heap)
+                i = max(range(len(self._heap)), key=lambda i: (self._heap[i][0], -self._heap[i][2].enqueued))
+                heap_victim = (self._heap[i][0], 0, -self._heap[i][2].enqueued, i)
+            latest_victim = None
+            if self._latest:
+                key = max(
+                    self._latest,
+                    key=lambda k: (PRIORITY_RANK[self._latest[k].rule.priority], -self._latest[k].enqueued),
+                )
+                item = self._latest[key]
+                latest_victim = (PRIORITY_RANK[item.rule.priority], 1, -item.enqueued, key)
+            if latest_victim is not None and (heap_victim is None or latest_victim[:3] >= heap_victim[:3]):
+                del self._latest[latest_victim[3]]
             else:
-                oldest = min(self._latest, key=lambda k: self._latest[k].enqueued)
-                del self._latest[oldest]
+                self._heap.pop(heap_victim[3])
+                heapq.heapify(self._heap)
             self.counters.inc("queue_overflow")
 
     def next_ready(self) -> tuple[_Queued | None, float]:
@@ -190,6 +205,8 @@ class Gateway:
         #: Newest event per uid passed to local clients, replayed to a client
         #: that connects later (as TAK Server replays recent SA).
         self.replay: OrderedDict[str, CotEvent] = OrderedDict()
+        self._replay_store: Any = None
+        self._replay_dirty = False
 
     @property
     def mesh(self) -> Mesh:
@@ -206,6 +223,7 @@ class Gateway:
 
             self._mesh = SdkMesh(self.cfg, "", self.callsign, self.on_mesh_event)
         await self._mesh.start()
+        self._load_replay()
         if not self.uid:
             from .mesh import derive_uid
 
@@ -235,6 +253,8 @@ class Gateway:
             )
             await self.server.start()
         self._tasks.append(asyncio.ensure_future(self.scheduler.run()))
+        if self._replay_store is not None:
+            self._tasks.append(asyncio.ensure_future(self._replay_saver()))
         if cfg.gateway.status_listen:
             from .status import StatusServer
 
@@ -249,6 +269,7 @@ class Gateway:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
+        self._save_replay()
         for part in (self.status_server, self.server, self.tls, self.tcp, self.multicast):
             if part is not None:
                 with contextlib.suppress(Exception):
@@ -328,6 +349,46 @@ class Gateway:
         self.replay.move_to_end(event.uid)
         while len(self.replay) > self.cfg.local.replay_max_events:
             self.replay.popitem(last=False)
+        self._replay_dirty = True
+
+    def _load_replay(self) -> None:
+        local = self.cfg.local
+        key = getattr(self._mesh, "store_key", None)
+        if not (key and local.replay_to_new_clients and local.replay_persist and local.replay_max_events > 0):
+            return
+        from .replay_store import ReplayStore
+
+        self._replay_store = ReplayStore(self.cfg.gateway.state_dir, key)
+        now = now_ms()
+        loaded = 0
+        for event in self._replay_store.load():
+            if not event.is_stale(now):
+                self._remember_for_replay(event)
+                loaded += 1
+        self._replay_dirty = False
+        if loaded:
+            logger.info("replay cache: %d recent events restored from %s", loaded, self._replay_store.path)
+
+    def _save_replay(self) -> None:
+        if self._replay_store is None or not self._replay_dirty:
+            return
+        try:
+            self._replay_store.save(list(self.replay.values()))
+            self._replay_dirty = False
+        except Exception as exc:
+            logger.warning("could not save the replay cache: %s", exc)
+
+    async def _replay_saver(self) -> None:
+        while True:
+            await asyncio.sleep(REPLAY_SAVE_S)
+            if self._replay_dirty:
+                events = list(self.replay.values())
+                self._replay_dirty = False
+                try:
+                    await asyncio.to_thread(self._replay_store.save, events)
+                except Exception as exc:
+                    self._replay_dirty = True
+                    logger.warning("could not save the replay cache: %s", exc)
 
     def _replay_to(self, conn: StreamConnection) -> None:
         now = now_ms()
@@ -335,6 +396,7 @@ class Gateway:
         for uid, event in list(self.replay.items()):
             if event.is_stale(now):
                 del self.replay[uid]
+                self._replay_dirty = True
                 continue
             conn.write_event(event)
             sent += 1

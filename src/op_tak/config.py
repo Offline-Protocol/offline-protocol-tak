@@ -235,6 +235,9 @@ class LocalSection:
     )
     #: Most events kept for the replay; the oldest goes first.
     replay_max_events: int = 1000
+    #: Keep the replay cache in state_dir (sealed with the store key), so a
+    #: client that connects after a restart is still shown recent SA.
+    replay_persist: bool = True
 
 
 @dataclass

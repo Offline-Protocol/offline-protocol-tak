@@ -44,6 +44,14 @@ logger = logging.getLogger("op_tak.mesh")
 HELLO_INTERVAL_S = 60.0
 #: Until a neighbour or listed gateway has answered, try again this often.
 HELLO_RETRY_S = 5.0
+#: How often the gateway checks which peers are still directly connected.
+LINK_WATCH_S = 1.0
+#: Positions sent without store and forward this recently are sent again,
+#: stored, when the link they went over turns out to be dead. A dead TCP
+#: link takes the SDK up to about 45 s to notice.
+RESEND_WINDOW_S = 90.0
+#: Most such positions remembered per peer.
+RESEND_MAX_PER_PEER = 2000
 HELLO_REMOTE_RETRY_S = 30.0
 CARRIER_START_TIMEOUT_S = 20.0
 #: Addresses taken from one hello; the rest are ignored.
@@ -64,6 +72,9 @@ class GatewayPeer:
     #: by another gateway.
     proved: bool = False
     callsign: str = ""
+    #: time.monotonic() when last heard (0 = never). Monotonic, so a step of
+    #: the wall clock (GPS or NTP fixing a box with no clock battery) neither
+    #: expires every gateway at once nor keeps dead ones forever.
     last_heard: float = 0.0
     events_sent: int = 0
     events_received: int = 0
@@ -85,8 +96,19 @@ class MeshStats:
     failed: int = 0
     hellos_sent: int = 0
     hellos_received: int = 0
+    resent_after_link_loss: int = 0
     last_error: str = ""
     extra: dict[str, int] = field(default_factory=dict)
+
+
+#: What an operator should check for the SDK security warnings a gateway
+#: is most likely to see.
+SECURITY_HINTS = {
+    "STALE_CONTROL_FRAME": (
+        ". The two gateways' clocks are too far apart for the SDK to accept each other's "
+        "signed control messages; set both clocks (NTP or GPS time) and they connect"
+    ),
+}
 
 
 def derive_uid(address: str) -> str:
@@ -140,6 +162,11 @@ class SdkMesh:
         self.callsign = callsign
         self.on_event = on_event
         self.stats = MeshStats()
+        self._ephemeral_recent: dict[str, OrderedDict[str, tuple[CotEvent, Rule, float]]] = {}
+        self._direct_before: set[str] = set()
+        self.security_warnings: dict[str, int] = {}
+        self.security_warning_last: dict[str, Any] = {}
+        self._warned: dict[tuple[str, str], float] = {}
         self.peers: OrderedDict[str, GatewayPeer] = OrderedDict()
         for address in cfg.mesh.gateways:
             self.peers[address] = GatewayPeer(address=address, static=True)
@@ -154,6 +181,7 @@ class SdkMesh:
         self.address: str | None = None
         self.carriers: dict[str, str] = {}
         self._hello_task: asyncio.Task[None] | None = None
+        self._link_task: asyncio.Task[None] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -189,6 +217,8 @@ class SdkMesh:
         state = Path(self.cfg.gateway.state_dir)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         key = load_store_key(self.cfg)
+        #: Also seals the gateway's own files (the replay cache).
+        self.store_key = key
         self._pm = ProtocolManager(
             self._protocol_config(),
             self._on_sdk_event,
@@ -244,17 +274,19 @@ class SdkMesh:
         for address in list(self.peers):
             self._send_hello(address)
         self._hello_task = asyncio.ensure_future(self._hello_loop())
+        self._link_task = asyncio.ensure_future(self._link_loop())
 
     @property
     def listen_port(self) -> int | None:
         return getattr(self._pm.peer_stream, "listen_port", None) if self._pm else None
 
     async def stop(self) -> None:
-        task, self._hello_task = self._hello_task, None
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        for task in (self._hello_task, self._link_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self._hello_task = self._link_task = None
         if self._pm is not None:
             pm, self._pm = self._pm, None
             try:
@@ -294,14 +326,41 @@ class SdkMesh:
                 peer = event.get("peer_id")
                 if isinstance(peer, str):
                     self.neighbors.discard(peer)
+                    self._resend_recent(peer)
             elif etype == "message_delivered":
                 self.stats.delivered += 1
                 self._forget(event.get("message_id"))
             elif etype == "message_failed":
                 self.stats.failed += 1
                 self._forget(event.get("message_id"))
+            elif etype == "security_warning":
+                self._on_security_warning(event)
         except Exception:
             logger.exception("mesh event handling failed: %s", etype)
+
+    def _on_security_warning(self, event: dict[str, Any]) -> None:
+        """Count and log what the SDK refused, once per peer and reason an
+        hour: a gateway that never connects otherwise says nothing."""
+        code = event.get("reason_code")
+        code = code if isinstance(code, str) and code else "UNKNOWN"
+        code = code[:64]
+        peer = event.get("peer_id")
+        peer = peer[:96] if isinstance(peer, str) else ""
+        reason = event.get("reason")
+        reason = reason[:300] if isinstance(reason, str) else ""
+        counts = self.security_warnings
+        if code in counts or len(counts) < 32:
+            counts[code] = counts.get(code, 0) + 1
+        self.security_warning_last = {"code": code, "peer": peer, "reason": reason, "at_ms": int(time.time() * 1000)}
+        key = (peer, code)
+        now = time.monotonic()
+        if now - self._warned.get(key, -1e9) < 3600:
+            return
+        if len(self._warned) > 1024:
+            self._warned.clear()
+        self._warned[key] = now
+        hint = SECURITY_HINTS.get(code, "")
+        logger.warning("the SDK refused traffic from %s: %s (%s)%s", peer or "a peer", code, reason, hint)
 
     def _forget(self, message_id: Any) -> None:
         key = self._id_to_key.pop(message_id, None) if isinstance(message_id, str) else None
@@ -382,7 +441,7 @@ class SdkMesh:
                 self._maybe_hello(address)
         newly_proved = proved and not peer.proved
         peer.proved = peer.proved or proved
-        peer.last_heard = time.time()
+        peer.last_heard = time.monotonic()
         if newly_proved:
             self._announce(except_for=address)
         self.peers.move_to_end(address)
@@ -399,8 +458,8 @@ class SdkMesh:
 
     def _expire(self, now: float | None = None) -> None:
         """Forget learned gateways that have gone quiet, unanswered hints, and
-        hello times for addresses no longer tracked."""
-        now = time.time() if now is None else now
+        hello times for addresses no longer tracked. ``now`` is monotonic."""
+        now = time.monotonic() if now is None else now
         expiry = self.cfg.mesh.gateway_expiry
         for address, p in list(self.peers.items()):
             if p.static:
@@ -410,10 +469,45 @@ class SdkMesh:
                 self._drop_peer(address, f"named by another gateway but silent for {idle:.0f} s")
             elif p.proved and expiry > 0 and idle > expiry:
                 self._drop_peer(address, f"not heard from for {idle:.0f} s")
-        mono = time.monotonic()
         for address, at in list(self._hello_at.items()):
-            if address not in self.peers and address not in self.neighbors and mono - at > HELLO_INTERVAL_S:
+            if address not in self.peers and address not in self.neighbors and now - at > HELLO_INTERVAL_S:
                 del self._hello_at[address]
+
+    def _direct_peers(self) -> set[str]:
+        direct = set(self.neighbors)
+        if self._pm is not None:
+            try:
+                direct |= set(self._pm.peer_stream.connected_peers())
+            except Exception:
+                pass
+        return direct
+
+    def _watch_links(self) -> None:
+        """A peer that was directly connected and no longer is: the positions
+        sent to it without store and forward may have died with the link."""
+        direct = self._direct_peers()
+        for peer in self._direct_before - direct:
+            self._resend_recent(peer)
+        self._direct_before = direct
+
+    async def _link_loop(self) -> None:
+        while True:
+            await asyncio.sleep(LINK_WATCH_S)
+            try:
+                self._watch_links()
+            except Exception:
+                logger.exception("link watch failed; continuing")
+
+    def _resend_recent(self, peer: str) -> None:
+        recent = self._ephemeral_recent.pop(peer, None)
+        if not recent or peer not in self.targets():
+            return
+        cutoff = time.monotonic() - RESEND_WINDOW_S
+        again = [(event, rule) for event, rule, at in recent.values() if at >= cutoff]
+        resent = sum(self.send_event(event, rule, only=peer, stored=True) for event, rule in again)
+        if resent:
+            self.stats.resent_after_link_loss += resent
+            logger.info("link to %s went down: %d recent positions sent again with store and forward", peer, resent)
 
     def _keepalive_interval(self) -> float:
         expiry = self.cfg.mesh.gateway_expiry
@@ -425,13 +519,12 @@ class SdkMesh:
         interval = self._keepalive_interval()
         if interval <= 0:
             return
-        now = time.time() if now is None else now
-        mono = time.monotonic()
+        now = time.monotonic() if now is None else now
         for address, p in list(self.peers.items()):
             if p.static or not p.proved or now - p.last_heard < interval:
                 continue
             last = self._hello_at.get(address)
-            if last is None or mono - last >= interval:
+            if last is None or now - last >= interval:
                 self._send_hello(address)
 
     def _announce(self, except_for: str) -> None:
@@ -502,8 +595,10 @@ class SdkMesh:
             a for a, p in self.peers.items() if a != self.address and self.allowed(a) and (p.static or p.proved)
         ]
 
-    def send_event(self, event: CotEvent, rule: Rule) -> int:
-        """Fan one event out to every known gateway. Returns how many took it."""
+    def send_event(self, event: CotEvent, rule: Rule, only: str | None = None, stored: bool = False) -> int:
+        """Fan one event out to every known gateway (or only to ``only``).
+        Returns how many took it. ``stored`` never sends without store and
+        forward."""
         if self._pm is None:
             return 0
         from offline_protocol_sdk.offline_protocol import MessagePriority, SendMessageOptions
@@ -520,15 +615,11 @@ class SdkMesh:
             "critical": MessagePriority.CRITICAL,
         }[rule.priority]
         content = encode_event(event)
-        direct = set(self.neighbors)
-        try:
-            direct |= set(self._pm.peer_stream.connected_peers())
-        except Exception:
-            pass
+        direct = self._direct_peers()
         sent = 0
         protocol = self._pm.protocol
         uid_key = digest(event.uid).hex()
-        for peer in self.targets():
+        for peer in [only] if only is not None else self.targets():
             latest = rule.mode == "latest"
             key = (uid_key, peer)
             if latest:
@@ -540,7 +631,10 @@ class SdkMesh:
                             self.stats.superseded_cancelled += 1
                     except Exception:
                         pass
-            if latest and self.cfg.mesh.prefer_ephemeral and peer in direct:
+            recent = self._ephemeral_recent.get(peer)
+            if recent is not None:
+                recent.pop(uid_key, None)
+            if latest and not stored and self.cfg.mesh.prefer_ephemeral and peer in direct:
                 try:
                     protocol.send_message_rich(
                         peer, content, SendMessageOptions(priority=priority, ephemeral=True)
@@ -548,6 +642,10 @@ class SdkMesh:
                     self.stats.sends_ephemeral += 1
                     self.peers[peer].events_sent += 1
                     sent += 1
+                    recent = self._ephemeral_recent.setdefault(peer, OrderedDict())
+                    recent[uid_key] = (event, rule, time.monotonic())
+                    while len(recent) > RESEND_MAX_PER_PEER:
+                        recent.popitem(last=False)
                     continue
                 except Exception as exc:
                     # No session yet, or the link just went: send it reliably.
@@ -595,12 +693,14 @@ class SdkMesh:
                     "direct": p.address in self.neighbors or p.address in connected,
                     "events_sent": p.events_sent,
                     "events_received": p.events_received,
-                    "last_heard_s_ago": round(time.time() - p.last_heard, 1) if p.last_heard else None,
+                    "last_heard_s_ago": round(time.monotonic() - p.last_heard, 1) if p.last_heard else None,
                 }
                 for p in self.peers.values()
             ],
             "stats": {k: v for k, v in self.stats.__dict__.items() if k != "extra"},
             "queues": self._queue_sizes(),
+            "security_warnings": dict(self.security_warnings),
+            "security_warnings_last": dict(self.security_warning_last),
         }
 
     def _queue_sizes(self) -> dict[str, int]:
