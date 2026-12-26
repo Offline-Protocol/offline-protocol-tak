@@ -21,7 +21,16 @@ from dataclasses import dataclass
 
 from defusedxml import ElementTree as SafeET
 
-from .cot import CotError, CotEvent, _inner_xml, check_detail_xml, check_point, check_times
+from .cot import (
+    CotError,
+    CotEvent,
+    _inner_xml,
+    check_detail_xml,
+    check_identity,
+    check_point,
+    check_times,
+    check_xml_text,
+)
 
 MAGIC = 0xBF
 PROTO_VERSION = 1
@@ -349,6 +358,9 @@ def decode_message(data: bytes) -> tuple[CotEvent | None, TakControl | None]:
     if event.stale_ms == 0:
         raise ProtoError("cotEvent has no staleTime")
     try:
+        for name in ("uid", "type", "how", "access", "qos", "opex"):
+            check_xml_text(getattr(event, name), name)
+        check_identity(event)
         check_times(event.time_ms, event.start_ms, event.stale_ms)
         check_point(event.lat, event.lon, event.hae, event.ce, event.le)
         check_detail_xml(event.detail_xml)

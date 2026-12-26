@@ -8,11 +8,12 @@ string, so a detail the gateway does not understand passes through unchanged.
 from __future__ import annotations
 
 import math
+import re
 import time as _time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 from defusedxml import ElementTree as SafeET
 
@@ -31,6 +32,13 @@ MAX_DEPTH = 32
 #: Largest magnitude accepted for hae, ce and le (metres). The CoT
 #: "unknown" value 9999999 fits.
 MAX_METRES = 1e8
+#: Longest uid accepted. Real uids are UUIDs, device ids and GeoChat ids
+#: of about 100 characters; the bound keeps a hostile sender from filling
+#: memory through the per-uid caches.
+MAX_UID_CHARS = 1024
+#: Longest type, how, access, qos and opex accepted.
+MAX_TYPE_CHARS = 128
+MAX_ATTR_CHARS = 256
 #: Times outside this range (ms since the epoch, up to the year 9999) are refused.
 MAX_TIME_MS = 253_402_300_799_999
 
@@ -114,6 +122,31 @@ def check_times(time_ms: int, start_ms: int, stale_ms: int) -> None:
     for name, value in (("time", time_ms), ("start", start_ms), ("stale", stale_ms)):
         if not 0 <= value <= MAX_TIME_MS:
             raise CotError(f"event {name} is out of range")
+    if stale_ms == 0:
+        # TAK protobuf cannot carry a stale time of 0 (it reads as "none").
+        raise CotError("event has no stale time")
+
+
+#: Characters XML 1.0 cannot hold, even escaped. TAK protobuf strings can
+#: carry them, so they are refused where protobuf enters.
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def check_xml_text(value: str | None, name: str) -> None:
+    if value and _NOT_XML.search(value):
+        raise CotError(f"{name} holds a character XML cannot carry")
+
+
+def check_identity(event: CotEvent) -> None:
+    """Bounds on the event's own strings, for XML and protobuf alike."""
+    if len(event.uid) > MAX_UID_CHARS:
+        raise CotError(f"uid is longer than {MAX_UID_CHARS} characters")
+    if len(event.type) > MAX_TYPE_CHARS:
+        raise CotError(f"type is longer than {MAX_TYPE_CHARS} characters")
+    for name in ("how", "access", "qos", "opex", "version"):
+        value = getattr(event, name)
+        if value and len(value) > MAX_ATTR_CHARS:
+            raise CotError(f"{name} is longer than {MAX_ATTR_CHARS} characters")
 
 
 def element_depth(root: ET.Element) -> int:
@@ -254,7 +287,9 @@ class CotEvent:
 
 
 def _inner_xml(elem: ET.Element) -> str:
-    parts = [elem.text or ""] if elem.text and elem.text.strip() else []
+    # The text before the first child is escaped here; ET.tostring escapes
+    # each child and the text after it.
+    parts = [escape(elem.text)] if elem.text and elem.text.strip() else []
     for child in elem:
         parts.append(ET.tostring(child, encoding="unicode"))
     return "".join(parts)
@@ -300,7 +335,7 @@ def parse_xml(data: bytes | str) -> CotEvent:
         detail_xml = _inner_xml(detail) if detail is not None else None
     except RecursionError as exc:  # depth is checked above; belt and braces
         raise CotError("event is nested too deeply") from exc
-    return CotEvent(
+    event = CotEvent(
         uid=uid,
         type=etype,
         time_ms=time_ms,
@@ -319,6 +354,8 @@ def parse_xml(data: bytes | str) -> CotEvent:
         detail_xml=detail_xml,
         wire_size=len(raw),
     )
+    check_identity(event)
+    return event
 
 
 def make_event(

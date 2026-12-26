@@ -27,6 +27,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",
+    "hypothesis>=6.100",
     "takproto>=3.0",
     "protobuf>=4.25",
     "ruff>=0.6",
