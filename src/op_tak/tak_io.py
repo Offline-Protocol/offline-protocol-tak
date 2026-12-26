@@ -12,6 +12,7 @@ import socket
 import ssl
 import struct
 import tempfile
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -206,6 +207,8 @@ class StreamConnection:
         on_open: Callable[[StreamConnection], None] | None = None,
     ) -> None:
         self.on_open = on_open
+        #: Why run() ended, for whoever shows it to an operator.
+        self.close_reason = ""
         self.reader = reader
         self.writer = writer
         self.name = name
@@ -257,13 +260,16 @@ class StreamConnection:
                     data = await asyncio.wait_for(self.reader.read(65536), self.idle_timeout)
                 except TimeoutError:
                     logger.info("%s idle for %.0f s, closing", self.name, self.idle_timeout)
+                    self.close_reason = f"nothing received for {self.idle_timeout:.0f} s"
                     break
                 if not data:
+                    self.close_reason = "closed by the other side"
                     break
                 try:
                     items = decoder.feed(data)
                 except FramingError as exc:
                     logger.warning("%s: %s, closing", self.name, exc)
+                    self.close_reason = f"bad framing: {exc}"
                     break
                 for kind, body in items:
                     self._item(kind, body)
@@ -276,11 +282,13 @@ class StreamConnection:
                 except TimeoutError:
                     logger.info("%s has not read for %.0f s, closing", self.name, self.idle_timeout)
                     self.counters["closed_not_reading"] = 1
+                    self.close_reason = f"not reading for {self.idle_timeout:.0f} s"
                     break
                 except ConnectionError:
                     pass
         except (ConnectionError, ssl.SSLError, OSError) as exc:
             logger.info("%s closed: %s", self.name, exc)
+            self.close_reason = f"{type(exc).__name__}: {exc}"
         finally:
             if ping_task is not None:
                 ping_task.cancel()
@@ -507,6 +515,12 @@ def server_ssl_context(cfg: TlsListenSection) -> ssl.SSLContext:
 
 # -- upstream TAK Server -------------------------------------------------------
 
+#: A server connection that ends sooner than this counts as a failed
+#: attempt: the backoff keeps growing instead of starting over. A TAK Server
+#: that rejects the client certificate under TLS 1.3 does it just after the
+#: client thinks the handshake is done, so the link connects and drops at once.
+STABLE_CONNECTION_S = 10.0
+
 
 class ServerLink:
     """Keeps one streaming connection to a TAK Server, reconnecting with backoff."""
@@ -549,11 +563,11 @@ class ServerLink:
                 await asyncio.sleep(delay)
                 delay = min(self.cfg.reconnect_max, delay * 2)
                 continue
-            delay = self.cfg.reconnect_min
             self.connects += 1
             self.state = "connected"
+            connected_at = time.monotonic()
             logger.info("connected to TAK server %s:%s", self.cfg.host, self.cfg.port)
-            self.conn = StreamConnection(
+            conn = self.conn = StreamConnection(
                 reader,
                 writer,
                 f"server {self.cfg.host}:{self.cfg.port}",
@@ -564,10 +578,26 @@ class ServerLink:
                 use_protobuf=self.cfg.use_protobuf,
                 idle_timeout=3600.0,
             )
-            await self.conn.run()
+            await conn.run()
             self.conn = None
             self.state = "down"
-            await asyncio.sleep(delay)
+            lasted = time.monotonic() - connected_at
+            reason = conn.close_reason or "closed"
+            if lasted < STABLE_CONNECTION_S:
+                self.last_error = (
+                    f"connection ended after {lasted:.1f} s: {reason}. If this repeats, the server may be "
+                    "refusing this gateway's client certificate"
+                    if self._ssl
+                    else f"connection ended after {lasted:.1f} s: {reason}"
+                )
+                logger.warning("TAK server %s:%s: %s", self.cfg.host, self.cfg.port, self.last_error)
+                await asyncio.sleep(delay)
+                delay = min(self.cfg.reconnect_max, delay * 2)
+            else:
+                self.last_error = f"connection ended after {lasted:.0f} s: {reason}"
+                logger.info("TAK server %s:%s: %s", self.cfg.host, self.cfg.port, self.last_error)
+                delay = self.cfg.reconnect_min
+                await asyncio.sleep(delay)
 
     def send(self, event: CotEvent) -> bool:
         if self.conn is None:
