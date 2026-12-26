@@ -195,8 +195,8 @@ def test_a_flood_of_positions_never_pushes_out_chat_or_an_emergency():
 
 
 def test_sdk_security_warnings_are_logged_counted_and_explain_a_clock(caplog):
-    """With clocks 10 minutes apart two gateways never connect: the SDK
-    refuses each other's control frames as stale and says so in a
+    """With clocks more than 48 hours apart (or one 30 days behind) the SDK
+    refuses the other side's signed control frames and says so in a
     security_warning event. The gateway dropped that event, so the operator
     saw two gateways that simply never met."""
     import logging

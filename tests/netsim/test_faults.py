@@ -156,15 +156,23 @@ async def test_kill_and_restart_each_side_mid_traffic(make_lab):
 needs_faketime = pytest.mark.skipif(not FAKETIME_LIB, reason="NETSIM_FAKETIME_LIB (libfaketime) not set")
 
 
+SKEW_S = {"+90s": 90, "-90s": -90, "+10m": 600, "-10m": -600, "+2h": 7200}
+
+
 @needs_faketime
-@pytest.mark.parametrize("skew", ["+90s", "-90s", "+10m", "-10m"])
+@pytest.mark.parametrize("skew", list(SKEW_S))
 async def test_fixed_clock_skew_on_one_gateway(make_lab, skew):
-    """Gateway B's wall clock is off by ``skew``. Within the SDK's freshness
-    window, chat (24 h stale) crosses both ways, and a position with 2
-    minutes to live crosses too. Past the window (10 minutes) the SDK
-    refuses the other side's signed control messages, so the gateways never
-    connect; then each gateway must say why, in its log and on /status,
-    instead of just never meeting. The README states both."""
+    """Gateway B's wall clock is off by ``skew``, well inside the SDK's
+    window for signed control frames (30 days behind, 48 hours ahead).
+    The gateways prove each other and chat (24 h stale) crosses both ways.
+    A position with 2 minutes to live crosses too while the skew is under
+    that. Past a minute apart each gateway reports the other's clock
+    offset on /status and says in its log to fix the clocks.
+
+    The first netsim run found that with 10 minutes of skew only one side
+    ever heard the other: hellos expired 2 minutes after they were made,
+    and the SDK drops a message whose expiry has passed by the receiver's
+    clock."""
     lab = make_lab(2)
     lab.add_gateway(1)
     lab.add_gateway(2, env=faketime_env(skew))
@@ -172,22 +180,6 @@ async def test_fixed_clock_skew_on_one_gateway(make_lab, skew):
         lab.start(i)
         await lab.wait_ready(i)
     t0 = time.monotonic()
-    if skew.endswith("m"):
-        deadline = time.monotonic() + 90
-        while True:
-            statuses = [await lab.status(i) for i in (1, 2)]
-            seen = [st["mesh"].get("security_warnings", {}).get("STALE_CONTROL_FRAME", 0) for st in statuses]
-            if any(seen):
-                break
-            assert time.monotonic() < deadline, f"no gateway reported the refused frames: {statuses}"
-            await asyncio.sleep(2)
-        measure(f"skew{skew}.refusal_reported_s", round(time.monotonic() - t0, 1))
-        logs = lab.logs(1) + lab.logs(2)
-        assert "STALE_CONTROL_FRAME" in logs and "clocks" in logs, "the log must point at the clocks"
-        assert all(not st["mesh"]["gateways"] or not any(g["proved"] for g in st["mesh"]["gateways"])
-                   for st in statuses), "the SDK refused them, so neither can have proved the other"
-        assert lab.tracebacks() == {}
-        return
     await lab.wait_peers(1, [2], timeout=120)
     await lab.wait_peers(2, [1], timeout=120)
     measure(f"skew{skew}.peers_proved_s", round(time.monotonic() - t0, 1))
@@ -195,10 +187,54 @@ async def test_fixed_clock_skew_on_one_gateway(make_lab, skew):
     await asyncio.sleep(0.5)
     a.send(chat("ALPHA", "skew", msg_id="s-a"))
     b.send(chat("BRAVO", "skew", msg_id="s-b"))
-    a.send(position("SKEWED", 38.0, -77.0, stale_s=120))
     await b.wait_for(lambda e: e.uid.endswith(".s-a"), 60)
     await a.wait_for(lambda e: e.uid.endswith(".s-b"), 60)
-    await b.wait_for(lambda e: e.uid == "SKEWED", 60)
+    want = SKEW_S[skew]
+    if abs(want) < 120:
+        a.send(position("SKEWED", 38.0, -77.0, stale_s=120))
+        await b.wait_for(lambda e: e.uid == "SKEWED", 60)
+    if abs(want) >= 60:
+        deadline = time.monotonic() + 90
+        while True:
+            offsets = []
+            for i, sign in ((1, 1), (2, -1)):
+                gws = (await lab.status(i))["mesh"]["gateways"]
+                offsets.append([sign * g["clock_offset_s"] for g in gws if g.get("clock_offset_s") is not None])
+            if all(o and abs(o[0] - want) < 30 for o in offsets):
+                break
+            assert time.monotonic() < deadline, f"clock offset not reported as about {want} s: {offsets}"
+            await asyncio.sleep(2)
+        logs = lab.logs(1) + lab.logs(2)
+        assert "has a clock about" in logs and "Set both clocks" in logs, "the log must point at the clocks"
+    assert lab.tracebacks() == {}
+
+
+@needs_faketime
+async def test_clocks_beyond_the_sdk_window_are_reported(make_lab):
+    """Gateway B is 3 days ahead: past the SDK's 48 hour allowance for a
+    signed control frame from the future. Gateway A refuses B's frames, the
+    two never connect, and A says why (STALE_CONTROL_FRAME, and the clocks)
+    instead of just never meeting."""
+    lab = make_lab(2)
+    lab.add_gateway(1)
+    lab.add_gateway(2, env=faketime_env("+3d"))
+    for i in (1, 2):
+        lab.start(i)
+        await lab.wait_ready(i)
+    t0 = time.monotonic()
+    deadline = time.monotonic() + 120
+    while True:
+        statuses = [await lab.status(i) for i in (1, 2)]
+        seen = [st["mesh"].get("security_warnings", {}).get("STALE_CONTROL_FRAME", 0) for st in statuses]
+        if any(seen):
+            break
+        assert time.monotonic() < deadline, f"no gateway reported the refused frames: {statuses}"
+        await asyncio.sleep(2)
+    measure("skew+3d.refusal_reported_s", round(time.monotonic() - t0, 1))
+    logs = lab.logs(1) + lab.logs(2)
+    assert "STALE_CONTROL_FRAME" in logs and "clocks" in logs, "the log must point at the clocks"
+    proved = [any(g["proved"] for g in st["mesh"]["gateways"]) for st in statuses]
+    assert not all(proved), "the SDK refused one side's frames, so they cannot both have proved each other"
     assert lab.tracebacks() == {}
 
 
@@ -207,19 +243,19 @@ async def test_measure_the_sdk_clock_window(tmp_path):
     """Not a pass or fail on the window itself (the SDK sets it): records
     the largest skew at which two gateways still connect, for the README."""
     connected = []
-    for minutes in (2, 4, 6, 8):
+    for offset in ("10m", "1h", "24h", "47h", "49h"):
         for sign in ("+", "-"):
-            lab = Lab(tmp_path / f"{sign}{minutes}m", 2).build()
+            lab = Lab(tmp_path / f"{sign}{offset}", 2).build()
             try:
                 lab.add_gateway(1)
-                lab.add_gateway(2, env=faketime_env(f"{sign}{minutes}m"))
+                lab.add_gateway(2, env=faketime_env(f"{sign}{offset}"))
                 for i in (1, 2):
                     lab.start(i)
                     await lab.wait_ready(i)
                 try:
                     await lab.wait_peers(1, [2], timeout=45)
                     await lab.wait_peers(2, [1], timeout=15)
-                    connected.append(f"{sign}{minutes}m")
+                    connected.append(f"{sign}{offset}")
                 except AssertionError:
                     pass
                 assert lab.tracebacks() == {}

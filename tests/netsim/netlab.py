@@ -159,16 +159,39 @@ def read_event(raw: bytes) -> Seen | None:
     )
 
 
-class TakClient:
-    """A TAK client on a site's LAN: a streaming XML connection to the gateway."""
+def ping_event(uid: str) -> bytes:
+    """The keepalive ATAK sends on a streaming connection about every 15 s."""
+    t = time.time()
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><event version="2.0" uid="{uid}-ping" '
+        f'type="t-x-c-t" time="{iso(t)}" start="{iso(t)}" stale="{iso(t + 20)}" how="h-g-i-g-o">'
+        f'<point lat="0.0" lon="0.0" hae="9999999.0" ce="9999999.0" le="9999999.0"/><detail/></event>'
+    ).encode()
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, read: bool = True) -> None:
+
+class TakClient:
+    """A TAK client on a site's LAN: a streaming XML connection to the gateway.
+
+    Like ATAK, it sends a ping every ``ping_s`` seconds, so a client that only
+    listens is not closed by the gateway's idle timeout. ``ping_s=0`` makes
+    a client that never sends anything on its own."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, read: bool = True,
+                 ping_s: float = 15.0) -> None:
         self.reader = reader
         self.writer = writer
         self.events: list[Seen] = []
         self.bad = 0
         self.closed = asyncio.Event()
         self._task = asyncio.ensure_future(self._read()) if read else None
+        self._uid = f"NETSIM-{secrets.token_hex(4)}"
+        self._ping = asyncio.ensure_future(self._pinger(ping_s)) if ping_s > 0 else None
+
+    async def _pinger(self, every: float) -> None:
+        with contextlib.suppress(ConnectionError, OSError, RuntimeError):
+            while not self.closed.is_set():
+                await asyncio.sleep(every)
+                self.writer.write(ping_event(self._uid))
 
     async def _read(self) -> None:
         buf = b""
@@ -227,8 +250,9 @@ class TakClient:
     async def close(self) -> None:
         with contextlib.suppress(Exception):
             self.writer.close()
-        if self._task is not None:
-            self._task.cancel()
+        for task in (self._task, self._ping):
+            if task is not None:
+                task.cancel()
 
 
 # -- the lab -------------------------------------------------------------------
@@ -447,7 +471,7 @@ class Lab:
         return json.loads(data.split(b"\r\n\r\n", 1)[1])
 
     async def client(self, site: int, *, read: bool = True, rcvbuf: int | None = None,
-                     port: int = 8087) -> TakClient:
+                     port: int = 8087, ping_s: float = 15.0) -> TakClient:
         with in_netns(f"{PREFIX}lan{site}"):
             sock = socket.socket()
         if rcvbuf:
@@ -455,7 +479,7 @@ class Lab:
         sock.setblocking(False)
         await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock, (f"10.{site}.0.1", port)), 10)
         reader, writer = await asyncio.open_connection(sock=sock)
-        return TakClient(reader, writer, read=read)
+        return TakClient(reader, writer, read=read, ping_s=ping_s)
 
     def multicast_sender(self, site: int) -> socket.socket:
         with in_netns(f"{PREFIX}lan{site}"):
@@ -473,6 +497,20 @@ class Lab:
         s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
         s.setblocking(False)
         return s
+
+    def status_blocking(self, site: int, timeout: float = 3) -> dict[str, Any] | str:
+        """/status without an event loop, for failure reports."""
+        try:
+            with in_netns(f"{PREFIX}lan{site}"):
+                sock = socket.create_connection((f"10.{site}.0.1", 8088), timeout=timeout)
+            with sock:
+                sock.sendall(b"GET /status HTTP/1.0\r\n\r\n")
+                data = b""
+                while chunk := sock.recv(65536):
+                    data += chunk
+            return json.loads(data.split(b"\r\n\r\n", 1)[1])
+        except Exception as exc:  # a dead gateway, mostly
+            return f"no status: {type(exc).__name__}: {exc}"
 
     # -- teardown and checks -----------------------------------------------
 

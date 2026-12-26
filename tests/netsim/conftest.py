@@ -5,6 +5,7 @@ Linux only, as root (CI runs them with sudo on the GitHub runner):
     sudo -E env "PATH=$PATH" python -m pytest tests/netsim -v -s
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -47,7 +48,9 @@ def make_lab(tmp_path, request):
     failed = getattr(request.node, "rep_call", None) is None or request.node.rep_call.failed
     for lab in labs:
         logs = {i: g.log_text()[-6000:] for i, g in lab.gateways.items()}
+        statuses = {i: lab.status_blocking(i) for i in lab.gateways} if failed else {}
         lab.teardown()
         if failed:
             for i, text in logs.items():
                 print(f"\n===== gateway {i} log (tail)\n{text}")
+                print(f"\n===== gateway {i} /status at failure\n{json.dumps(statuses.get(i), default=str)}")
