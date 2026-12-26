@@ -19,8 +19,7 @@ import statistics
 import time
 
 import pytest
-from conftest import measure
-from netlab import chat, marker, position
+from netlab import chat, marker, measure, position
 
 PROFILES = {
     "clean": ("", 60),

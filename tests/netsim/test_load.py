@@ -17,8 +17,7 @@ import random
 import statistics
 import time
 
-from conftest import measure
-from netlab import chat, marker, position
+from netlab import chat, marker, measure, position
 
 SOAK_S = float(os.environ.get("NETSIM_SOAK_S", "180"))
 

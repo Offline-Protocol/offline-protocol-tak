@@ -43,6 +43,11 @@ GATEWAY_BIN = os.environ.get("NETSIM_GATEWAY", shutil.which("op-tak-gateway") or
 FAKETIME_LIB = os.environ.get("NETSIM_FAKETIME_LIB", "")
 
 
+def measure(name: str, value: Any) -> None:
+    """A measured number; CI collects these lines into the job summary."""
+    print(f"MEASURE {name} = {value}", flush=True)
+
+
 def sh(*cmd: str, check: bool = True, ns: str | None = None, timeout: float = 30) -> subprocess.CompletedProcess:
     full = (["ip", "netns", "exec", ns] if ns else []) + list(cmd)
     result = subprocess.run(full, capture_output=True, text=True, timeout=timeout)

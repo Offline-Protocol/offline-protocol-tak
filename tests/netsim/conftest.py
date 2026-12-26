@@ -51,8 +51,3 @@ def make_lab(tmp_path, request):
         if failed:
             for i, text in logs.items():
                 print(f"\n===== gateway {i} log (tail)\n{text}")
-
-
-def measure(name: str, value) -> None:
-    """A measured number, collected from the CI log into the README."""
-    print(f"MEASURE {name} = {value}", flush=True)

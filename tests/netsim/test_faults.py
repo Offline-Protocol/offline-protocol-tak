@@ -12,8 +12,7 @@ import signal
 import time
 
 import pytest
-from conftest import measure
-from netlab import FAKETIME_LIB, chat, faketime_env, marker, position, read_event
+from netlab import FAKETIME_LIB, chat, faketime_env, marker, measure, position, read_event
 
 
 async def two_gateways(make_lab, **kw):
