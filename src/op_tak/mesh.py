@@ -58,8 +58,23 @@ CARRIER_START_TIMEOUT_S = 20.0
 MAX_HINTS_PER_HELLO = 16
 #: Unproved addresses (named by another gateway, not yet answered) kept at once.
 MAX_UNPROVED = 16
-#: An unproved address that has not answered for this long is dropped.
+#: An unproved address that has not answered for this long is dropped
+#: (or after gateway_expiry, when that is shorter).
 HINT_EXPIRY_S = 600.0
+#: A hello stops being worth delivering this long after it was made. The SDK
+#: drops a message whose expiry has passed by the receiver's clock and makes
+#: no allowance for skew, so this must stay well above any skew we accept.
+#: Only the newest hello to each peer waits in the queue, so a long lifetime
+#: does not pile hellos up for an unreachable gateway. 24 hours, the same as
+#: the SDK's pending queue and the chat rule's max_age.
+HELLO_EXPIRY_S = 86400.0
+#: A peer whose clock is further off than this is logged (once an hour).
+CLOCK_WARN_S = 60.0
+#: Clock offset samples kept per peer (the least delayed one is trusted).
+CLOCK_SAMPLES = 5
+#: Gateways recently forgotten for silence: another gateway naming one of
+#: these in its hello does not bring it back; only its own hello does.
+MAX_FORGOTTEN = 1024
 
 OnEvent = Callable[[str, CotEvent, dict[str, Any]], None]
 
@@ -78,6 +93,12 @@ class GatewayPeer:
     last_heard: float = 0.0
     events_sent: int = 0
     events_received: int = 0
+    #: (their wall clock - ours) in ms, from each recent hello. Transit
+    #: only makes a sample smaller, so the largest one is the best estimate.
+    clock_samples: list[int] = field(default_factory=list)
+
+    def clock_offset_ms(self) -> int | None:
+        return max(self.clock_samples) if self.clock_samples else None
 
 
 @dataclass
@@ -172,6 +193,12 @@ class SdkMesh:
             self.peers[address] = GatewayPeer(address=address, static=True)
         self.neighbors: set[str] = set()
         self._hello_at: dict[str, float] = {}
+        #: The newest hello to each peer that has not been delivered yet.
+        self._hello_ids: dict[str, str] = {}
+        self._hello_id_peer: dict[str, str] = {}
+        #: address -> time.monotonic() when it was forgotten for silence.
+        self._forgotten: OrderedDict[str, float] = OrderedDict()
+        self._clock_warned: dict[str, float] = {}
         #: (uid, peer) -> message id of the newest reliable latest-mode send.
         self._outstanding: dict[tuple[str, str], str] = {}
         self._id_to_key: dict[str, tuple[str, str]] = {}
@@ -363,6 +390,10 @@ class SdkMesh:
         logger.warning("the SDK refused traffic from %s: %s (%s)%s", peer or "a peer", code, reason, hint)
 
     def _forget(self, message_id: Any) -> None:
+        if isinstance(message_id, str):
+            hello_peer = self._hello_id_peer.pop(message_id, None)
+            if hello_peer is not None and self._hello_ids.get(hello_peer) == message_id:
+                del self._hello_ids[hello_peer]
         key = self._id_to_key.pop(message_id, None) if isinstance(message_id, str) else None
         if key is not None and self._outstanding.get(key) == message_id:
             del self._outstanding[key]
@@ -404,18 +435,67 @@ class SdkMesh:
             peer = self._learn(sender, proved=True)
             if peer is not None:
                 peer.callsign = hello.callsign
+                if hello.sent_ms:
+                    self._clock_sample(peer, hello.sent_ms - int(time.time() * 1000))
             if self.cfg.mesh.learn_gateways:
                 for hinted in hello.known[:MAX_HINTS_PER_HELLO]:
-                    if hinted != self.address and hinted not in self.peers:
+                    if hinted != self.address and hinted not in self.peers and not self._recently_forgotten(hinted):
                         self._learn(hinted, proved=False)
             if not hello.reply:
                 self._send_hello(sender, reply=True)
         else:
             self.stats.ignored_other += 1
 
+    def _clock_sample(self, peer: GatewayPeer, offset_ms: int) -> None:
+        peer.clock_samples.append(offset_ms)
+        del peer.clock_samples[:-CLOCK_SAMPLES]
+        estimate = peer.clock_offset_ms()
+        if estimate is None or len(peer.clock_samples) < 2 or abs(estimate) < CLOCK_WARN_S * 1000:
+            return
+        now = time.monotonic()
+        if now - self._clock_warned.get(peer.address, -1e9) < 3600:
+            return
+        if len(self._clock_warned) > 1024:
+            self._clock_warned.clear()
+        self._clock_warned[peer.address] = now
+        logger.warning(
+            "gateway %s (%s) has a clock about %d s %s this one. Messages expire by the receiver's clock: "
+            "positions whose stale time has passed there are dropped, and past a few hours apart the SDK "
+            "refuses the other side outright. Set both clocks (NTP or GPS time)",
+            peer.address,
+            peer.callsign or "no callsign",
+            abs(estimate) // 1000,
+            "ahead of" if estimate > 0 else "behind",
+        )
+
+    def _forget_window(self) -> float:
+        expiry = self.cfg.mesh.gateway_expiry
+        return min(HINT_EXPIRY_S, expiry) if expiry > 0 else HINT_EXPIRY_S
+
+    def _recently_forgotten(self, address: str, now: float | None = None) -> bool:
+        at = self._forgotten.get(address)
+        if at is None:
+            return False
+        now = time.monotonic() if now is None else now
+        if now - at < self._forget_window():
+            return True
+        del self._forgotten[address]
+        return False
+
+    def _trim_forgotten(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        window = self._forget_window()
+        while self._forgotten:
+            address, at = next(iter(self._forgotten.items()))
+            if len(self._forgotten) <= MAX_FORGOTTEN and now - at < window:
+                break
+            del self._forgotten[address]
+
     def _learn(self, address: str, proved: bool) -> GatewayPeer | None:
         if address == self.address or not self.allowed(address):
             return None
+        if proved:
+            self._forgotten.pop(address, None)
         peer = self.peers.get(address)
         if peer is None:
             if not self.cfg.mesh.learn_gateways:
@@ -452,6 +532,7 @@ class SdkMesh:
         if peer is None:
             return
         self._hello_at.pop(address, None)
+        self._clock_warned.pop(address, None)
         for key in [k for k in self._outstanding if k[1] == address]:
             self._id_to_key.pop(self._outstanding.pop(key), None)
         logger.info("forgot gateway %s: %s", address, why)
@@ -465,13 +546,18 @@ class SdkMesh:
             if p.static:
                 continue
             idle = now - p.last_heard
-            if not p.proved and idle > HINT_EXPIRY_S:
+            if not p.proved and idle > self._forget_window():
                 self._drop_peer(address, f"named by another gateway but silent for {idle:.0f} s")
             elif p.proved and expiry > 0 and idle > expiry:
                 self._drop_peer(address, f"not heard from for {idle:.0f} s")
+                self._forgotten[address] = now
+                self._forgotten.move_to_end(address)
+        self._trim_forgotten(now)
         for address, at in list(self._hello_at.items()):
             if address not in self.peers and address not in self.neighbors and now - at > HELLO_INTERVAL_S:
                 del self._hello_at[address]
+        for address in [a for a in self._hello_ids if a not in self.peers and a not in self.neighbors]:
+            self._cancel_hello(address)
 
     def _direct_peers(self) -> set[str]:
         direct = set(self.neighbors)
@@ -570,20 +656,38 @@ class SdkMesh:
         from offline_protocol_sdk.offline_protocol import MessagePriority, SendMessageOptions
 
         known = [a for a, p in self.peers.items() if p.proved or p.static][:32]
-        hello = Hello(self.gateway_uid, self.callsign, __version__, known=known, reply=reply)
+        now_ms = int(time.time() * 1000)
+        hello = Hello(self.gateway_uid, self.callsign, __version__, known=known, reply=reply, sent_ms=now_ms)
+        self._cancel_hello(peer)
         try:
-            self._pm.protocol.send_message_rich(
+            message_id = self._pm.protocol.send_message_rich(
                 peer,
                 hello.encode(),
                 SendMessageOptions(
                     priority=MessagePriority.LOW,
-                    expires_at_ms=int(time.time() * 1000) + 120_000,
+                    expires_at_ms=now_ms + int(HELLO_EXPIRY_S * 1000),
                 ),
             )
             self.stats.hellos_sent += 1
             self._hello_at[peer] = time.monotonic()
+            if isinstance(message_id, str):
+                self._hello_ids[peer] = message_id
+                self._hello_id_peer[message_id] = peer
         except Exception as exc:
             logger.info("hello to %s not sent yet: %s", peer, exc)
+
+    def _cancel_hello(self, peer: str) -> None:
+        """The newest hello replaces the one before it, if that is still queued."""
+        previous = self._hello_ids.pop(peer, None)
+        if previous is None:
+            return
+        self._hello_id_peer.pop(previous, None)
+        if self._pm is None:
+            return
+        try:
+            self._pm.protocol.cancel_outgoing_message(previous)
+        except Exception:
+            pass
 
     # -- sending -------------------------------------------------------------
 
@@ -693,6 +797,9 @@ class SdkMesh:
                     "direct": p.address in self.neighbors or p.address in connected,
                     "events_sent": p.events_sent,
                     "events_received": p.events_received,
+                    "clock_offset_s": (
+                        round(p.clock_offset_ms() / 1000, 1) if p.clock_offset_ms() is not None else None
+                    ),
                     "last_heard_s_ago": round(time.monotonic() - p.last_heard, 1) if p.last_heard else None,
                 }
                 for p in self.peers.values()
@@ -705,7 +812,8 @@ class SdkMesh:
 
     def _queue_sizes(self) -> dict[str, int]:
         """Sizes of the gateway's and the SDK's outgoing queues, for /status."""
-        out = {"superseding_index": len(self._outstanding)}
+        out = {"superseding_index": len(self._outstanding), "hellos_queued": len(self._hello_ids),
+               "forgotten_gateways": len(self._forgotten)}
         if self._pm is None:
             return out
         protocol = self._pm.protocol
