@@ -1,0 +1,18 @@
+# Side B of the quickstart: dials side A's mesh listener.
+
+[gateway]
+name = "lab-b"
+state_dir = "./state-b"
+store_key_env = ""
+status_listen = "127.0.0.1:8098"
+
+[mesh]
+listen = "127.0.0.1:7879"
+peers = ["127.0.0.1:7878"]
+lan_discovery = false
+
+[multicast]
+enabled = false
+
+[tcp]
+listen = "127.0.0.1:8097"

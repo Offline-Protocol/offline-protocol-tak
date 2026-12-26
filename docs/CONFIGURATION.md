@@ -14,7 +14,14 @@ Relative file paths (`state_dir`, certificates, keys) are relative to the
 directory of the configuration file, not the working directory.
 
 Working examples are in [examples/configs](../examples/configs). CI loads
-every one of them.
+every one of them. The same files ship inside the wheel and the binary:
+`op-tak-gateway example` lists them and `op-tak-gateway example minimal >
+gateway.toml` writes one out.
+
+`check-config` and `run` also print warnings for settings that work but
+that you should know about. Today there is one: when
+`mesh.allowed_gateways` is empty, any gateway that reaches this one can
+receive its forwarded traffic (see `allowed_gateways` below).
 
 ## [gateway]
 
@@ -47,9 +54,10 @@ How this gateway joins the Offline Protocol mesh and finds other gateways.
 | `relay_url` | `""` | An Offline Protocol internet relay, `ws://` or `wss://`, used when an internet link exists. Not tested in CI |
 | `relay_token_env` | `"OP_TAK_RELAY_TOKEN"` | Environment variable holding the relay's auth token, if it needs one |
 | `gateways` | `[]` | `off1...` addresses of other gateways to forward to, for gateways that are not directly reachable and that no gateway in between will name |
-| `learn_gateways` | `true` | Add gateways that greet this one, and the ones they name, to the forwarding set |
-| `allowed_gateways` | `[]` | When not empty, the only `off1...` addresses accepted as gateways. Gateway traffic from any other address is ignored and counted as `rejected_sender`, and nothing is sent to it. Everything in `gateways` must also be listed here |
-| `max_gateways` | `64` | Upper bound on the forwarding set. Learned gateways are evicted oldest first; listed ones never are |
+| `learn_gateways` | `true` | Add gateways that greet this one to the forwarding set. Gateways that another gateway's hello names are greeted, and join the set once they answer |
+| `allowed_gateways` | `[]` | When not empty, the only `off1...` addresses accepted as gateways. Gateway traffic from any other address is ignored and counted as `rejected_sender`, and nothing is sent to it. Everything in `gateways` must also be listed here. When empty, `run` and `check-config` print a warning, because any gateway that reaches this one and says hello receives what it forwards |
+| `max_gateways` | `64` | Upper bound on the peer set. When it is full, an unanswered hint goes first, then the least recently heard learned gateway; a hint never pushes out a gateway that answered, and listed ones are never evicted |
+| `gateway_expiry` | `"30m"` | A learned gateway not heard from for this long is dropped from the forwarding set (it is learned again from its next hello). Each learned gateway that has been quiet for a quarter of this time is greeted, so a gateway that is present but has nothing to send stays. `0` keeps learned gateways forever. Minimum `"2m"`. Gateways in `gateways` never expire, so list a site there if events should keep queueing for it through a long outage |
 | `prefer_ephemeral` | `true` | For `latest`-mode rules (positions), send without store-and-forward when the peer is directly connected. A missed position is replaced by the next one anyway |
 | `initial_ttl` | `5` | How many mesh hops a message may travel (1 to 16) |
 | `app_label` | `"offline-protocol-tak"` | The SDK application label. All gateways that should talk need the same label |
@@ -142,6 +150,9 @@ a client on the TCP endpoint sees the phones on multicast and the reverse.
 | `clients_to_multicast` | `true` | Events from TCP and TLS clients go to multicast |
 | `server_to_local` | `true` | Events from the TAK Server go to multicast and the clients |
 | `local_to_server` | `true` | Multicast and client events go to the TAK Server |
+| `replay_to_new_clients` | `true` | A client that connects to the TCP or TLS endpoint first gets the newest unexpired event for each uid that the gateway has passed to its clients, as TAK Server shows a new client the current picture |
+| `replay_types` | `["a-*", "b-m-p-*", "b-m-r", "u-d-*", "u-rb-a", "b-a-o-*", "b-a-g", "b-r-f-h-c"]` | CoT types kept for that replay: positions, markers, routes, drawings, emergencies, CASEVAC. GeoChat is left out by default; add `"b-t-f"` to replay recent All Chat Rooms messages too. Direct and team messages are never replayed |
+| `replay_max_events` | `1000` | Most events kept for the replay, oldest out first. `0` turns the replay off |
 
 Turn these off when another component already does the job, for example
 when the phones are also connected to the same TAK Server.
@@ -157,7 +168,7 @@ What crosses the mesh.
 | `dedup_window` | `"600s"` | How long a `(uid, time)` pair is remembered. An entry lives at least this long, or until the event's stale time if later (at most 24 hours) |
 | `dedup_max_entries` | `100000` | Bound on the duplicate memory |
 | `forward_foreign_gateway_traffic` | `false` | Send on events that another gateway already brought onto this side (they carry its `_flow-tags_` stamp). Leave off: every gateway sends to every other gateway directly, so relaying again only creates copies |
-| `addressed_events` | `"drop"` | Events meant for particular people: a GeoChat to a person or a team rather than All Chat Rooms, or any event with a `<marti><dest>` list. `"drop"` keeps them off the mesh and off this gateway's other local clients (they still go to the TAK Server, which routes them). `"broadcast"` sends them like any other event, so everyone on the far side can read them |
+| `addressed_events` | `"drop"` | Events meant for particular people: a GeoChat to a person or a team rather than All Chat Rooms, or any event with a `<marti><dest>` list. `"drop"` keeps them off the mesh and off this gateway's other local clients (they still go to the TAK Server, which routes them; with no TAK Server uplink, a direct chat between two clients of the same gateway is dropped, counted as `local.addressed_not_bridged`). `"broadcast"` sends them like any other event, so everyone on the far side can read them. Each gateway applies its own setting to what it receives from the mesh too, so a receiver set to `"drop"` drops addressed events even from a sender set to `"broadcast"` |
 | `from_multicast`, `from_tcp_clients`, `from_server` | `true` | Which local sources feed the mesh |
 | `to_multicast`, `to_tcp_clients`, `to_server` | `true` | Where events from the mesh are written |
 | `rules` | see below | Which CoT types cross, and how |

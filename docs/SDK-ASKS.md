@@ -98,6 +98,12 @@ its position interval.
 - `neighbor_discovered` fires repeatedly for the same peer; a
   `neighbor_changed` with the transport would be easier to use.
 - A musl (Alpine) wheel would allow smaller container images.
+- A way to list or cancel the queued messages for one recipient. When the
+  gateway forgets a gateway that has been silent past
+  `mesh.gateway_expiry`, the messages already queued for it stay in the
+  SDK's queue (and count against `max_pending_global`) until they expire.
+  Today the gateway can cancel only the message ids it kept, which it does
+  for superseded positions.
 
 ## Transport findings (0.36.0, Python, Linux and macOS)
 
@@ -111,3 +117,10 @@ its position interval.
   wired in the gateway but not exercised by this project's tests.
 - With `require_encryption=True`, every message the gateways exchanged in
   CI was reported as encrypted.
+- Store and forward works for direct addressing: with the recipient's
+  engine stopped, reliable sends are queued, a queued message can be
+  withdrawn with `cancel_outgoing_message`, the queue survives a restart of
+  the sending engine (sealed in its state directory), and queued messages
+  are delivered within about 0.1 s of the recipient's peer stream coming
+  back on loopback (e2e test
+  `test_store_and_forward_while_the_far_gateway_is_down_and_superseded_positions`).

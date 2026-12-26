@@ -44,6 +44,9 @@ def test_durations():
         {"forward": {"rules": [{"name": "x", "types": ["a-*"], "mode": "fast"}]}},
         {"forward": {"rules": [{"name": "x", "types": ["a-*"], "priority": "urgent"}]}},
         {"forward": {"max_event_bytes": 10}},
+        {"mesh": {"gateway_expiry": "30s"}},
+        {"local": {"replay_max_events": -1}},
+        {"local": {"replay_types": "a-*"}},
     ],
 )
 def test_refuses_bad_config(data):
@@ -69,3 +72,44 @@ def test_relative_paths_follow_the_file(tmp_path):
     cfg = load(f)
     assert cfg.gateway.state_dir == str(tmp_path / "state")
     assert cfg.server.ca == str(tmp_path / "certs" / "ca.pem")
+
+
+def test_gateway_expiry_and_replay_options():
+    cfg = from_dict({"mesh": {"gateway_expiry": "2h"}, "local": {"replay_types": ["a-*"], "replay_max_events": 10}})
+    assert cfg.mesh.gateway_expiry == 7200 and cfg.local.replay_types == ["a-*"]
+    assert from_dict({"mesh": {"gateway_expiry": 0}}).mesh.gateway_expiry == 0
+    assert from_dict({}).mesh.gateway_expiry == 1800
+
+
+def test_warns_when_any_gateway_may_join():
+    from op_tak.config import config_warnings
+
+    assert any("allowed_gateways" in w for w in config_warnings(from_dict({})))
+    closed = from_dict({"mesh": {"allowed_gateways": ["off1qabc"]}})
+    assert config_warnings(closed) == []
+
+
+def test_check_config_prints_the_warning(capsys):
+    from op_tak import cli
+
+    assert cli.main(["check-config"]) == 0
+    assert "warning: mesh.allowed_gateways is empty" in capsys.readouterr().err
+
+
+def test_bundled_examples_match_the_repository_copies(capsys):
+    from op_tak import cli
+
+    names = cli.example_names()
+    assert names == sorted(p.stem for p in EXAMPLES.glob("*.toml"))
+    for name in names:
+        assert cli.example_text(name) == (EXAMPLES / f"{name}.toml").read_text(encoding="utf-8"), name
+    assert cli.main(["example", "lab-loopback-a"]) == 0
+    assert 'listen = "127.0.0.1:8087"' in capsys.readouterr().out
+    assert cli.main(["example", "nope"]) == 2
+
+
+def test_an_unreadable_file_is_a_config_error(tmp_path):
+    from op_tak.config import load
+
+    with pytest.raises(ConfigError, match="cannot read it"):
+        load(tmp_path)  # a directory: open() fails with an OSError

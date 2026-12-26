@@ -13,7 +13,7 @@ python -m pip install -q "$root" "pyinstaller==6.*"
 python -m PyInstaller --onefile --name op-tak-gateway --clean --noconfirm \
   --distpath "$work/dist" --workpath "$work/build" --specpath "$work" \
   --collect-all offline_protocol_sdk --collect-submodules zeroconf --collect-submodules ifaddr \
-  --collect-submodules op_tak "$root/packaging/entry.py"
+  --collect-submodules op_tak --collect-data op_tak "$root/packaging/entry.py"
 name="op-tak-gateway-$version-$os-$arch"
 mkdir -p "$work/$name" "$out"
 cp "$work/dist/op-tak-gateway" "$work/$name/"

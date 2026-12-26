@@ -273,3 +273,137 @@ async def test_addressed_chat_is_not_bridged_to_other_clients(pair):
     assert a.counters["local.addressed_not_bridged"] == 1
     for c in (c1, c2, cb):
         await c.close()
+
+
+async def test_bad_coordinates_and_deep_nesting_are_refused_and_the_connection_stays(pair):
+    a, b, bus = pair
+    ca = await TakClient.connect(a.tcp.port)
+    other = await TakClient.connect(a.tcp.port)
+    cb = await TakClient.connect(b.tcp.port)
+    await asyncio.sleep(0.05)
+    good = vector("pli-atak.xml")
+    bad_point = good.to_xml().replace(b'lat="43.97957317"', b'lat="999"').replace(b'hae="26.767999197695"', b'hae="nan"')
+    assert bad_point != good.to_xml()
+    deep = replace(good, uid="DEEP").to_xml().replace(b"<detail>", b"<detail>" + b"<a>" * 5000 + b"</a>" * 5000)
+    ca.writer.write(bad_point)
+    ca.writer.write(deep)
+    ca.send(good)
+    await cb.wait_for(lambda e: e.uid == good.uid, 5)
+    await other.wait_for(lambda e: e.uid == good.uid, 5)
+    conn = next(c for c in a.tcp.clients if c.counters["rx_bad"])
+    assert conn.counters["rx_bad"] == 2 and conn.counters["rx_errors"] == 0
+    assert not conn.writer.is_closing()
+    assert len([s for s in bus.sent if s[2].uid == good.uid]) == 1
+    for c in (ca, other, cb):
+        await c.close()
+
+
+async def test_an_event_that_cannot_be_written_does_not_stop_the_others(pair):
+    a, _, _ = pair
+    c1 = await TakClient.connect(a.tcp.port)
+    c2 = await TakClient.connect(a.tcp.port)
+    await asyncio.sleep(0.05)
+    unwritable = replace(vector("pli-atak.xml", uid="UNWRITABLE"), time_ms=10**20)
+    a.tcp.broadcast(unwritable)
+    a.tcp.broadcast(vector("marker-spot.xml"))
+    for c in (c1, c2):
+        await c.wait_for(lambda e: e.type == "b-m-p-s-m", 5)
+    assert all(conn.counters["tx_errors"] == 1 for conn in a.tcp.clients)
+    await c1.close()
+    await c2.close()
+
+
+async def test_a_client_that_connects_later_gets_recent_sa_but_not_chat(pair):
+    a, b, _ = pair
+    ca = await TakClient.connect(a.tcp.port)
+    cb = await TakClient.connect(b.tcp.port)
+    await asyncio.sleep(0.05)
+    pos = vector("pli-atak.xml")
+    ca.send(pos)
+    ca.send(vector("geochat-all.xml"))
+    ca.send(vector("marker-spot.xml"))
+    await cb.wait_for(lambda e: e.type == "b-t-f", 5)
+    await cb.wait_for(lambda e: e.type == "b-m-p-s-m", 5)
+    late = await TakClient.connect(b.tcp.port)
+    got = await late.wait_for(lambda e: e.uid == pos.uid, 5)
+    assert got.crossed_gateway()
+    await late.wait_for(lambda e: e.type == "b-m-p-s-m", 5)
+    await asyncio.sleep(0.2)
+    assert not any(e.type == "b-t-f" for e in late.received)
+    assert b.counters["local.replayed"] == 2
+    # A newer position replaces the older one; a stale one is not replayed.
+    newer = replace(pos, time_ms=pos.time_ms + 1000, lat=pos.lat + 0.01)
+    ca.send(newer)
+    await cb.wait_for(lambda e: e.uid == pos.uid and e.time_ms == newer.time_ms, 10)
+    b.replay[pos.uid] = replace(b.replay[pos.uid], stale_ms=pos.time_ms)  # as if it went stale
+    late2 = await TakClient.connect(b.tcp.port)
+    await late2.wait_for(lambda e: e.type == "b-m-p-s-m", 5)
+    await asyncio.sleep(0.2)
+    assert not any(e.uid == pos.uid for e in late2.received)
+    for c in (ca, cb, late, late2):
+        await c.close()
+
+
+async def test_replay_can_be_turned_off():
+    bus = FakeBus()
+    a = Gateway(cfg("a"), FakeMesh(bus, "off1aaaaaaaaaaaaaaaa"))
+    b = Gateway(cfg("b", local={"replay_to_new_clients": False}), FakeMesh(bus, "off1bbbbbbbbbbbbbbbb"))
+    a.mesh.on_event = a.on_mesh_event
+    b.mesh.on_event = b.on_mesh_event
+    await a.start()
+    await b.start()
+    try:
+        ca = await TakClient.connect(a.tcp.port)
+        await asyncio.sleep(0.05)
+        ca.send(vector("pli-atak.xml"))
+        await asyncio.sleep(0.3)
+        assert b.counters["mesh.events_emitted"] == 1
+        late = await TakClient.connect(b.tcp.port)
+        await asyncio.sleep(0.3)
+        assert late.received == [] and not b.replay
+        await ca.close()
+        await late.close()
+    finally:
+        await a.stop()
+        await b.stop()
+
+
+async def test_the_receiver_applies_its_own_addressed_policy():
+    bus = FakeBus()
+    a = Gateway(cfg("a", forward={"addressed_events": "broadcast"}), FakeMesh(bus, "off1aaaaaaaaaaaaaaaa"))
+    b = Gateway(cfg("b"), FakeMesh(bus, "off1bbbbbbbbbbbbbbbb"))
+    a.mesh.on_event = a.on_mesh_event
+    b.mesh.on_event = b.on_mesh_event
+    await a.start()
+    await b.start()
+    try:
+        ca = await TakClient.connect(a.tcp.port)
+        cb = await TakClient.connect(b.tcp.port)
+        await asyncio.sleep(0.05)
+        e = vector("geochat-all.xml", uid="GeoChat.X.Bob.dm2")
+        dm = replace(e, detail_xml=e.detail_xml + '<marti><dest callsign="Bob"/></marti>')
+        ca.send(dm)
+        ca.send(vector("pli-atak.xml"))
+        await cb.wait_for(lambda x: x.type == "a-f-G-U-C", 5)
+        await asyncio.sleep(0.2)
+        assert any(s[2].uid == dm.uid for s in bus.sent)  # A sent it (broadcast)
+        assert not any(x.uid == dm.uid for x in cb.received)  # B dropped it (drop)
+        assert b.policy.counters["from_mesh.addressed"] == 1
+        await ca.close()
+        await cb.close()
+    finally:
+        await a.stop()
+        await b.stop()
+
+
+def test_multicast_echo_filter_needs_our_port_and_our_bytes():
+    from op_tak.config import MulticastSection
+    from op_tak.tak_io import Multicast
+
+    m = Multicast(MulticastSection(), lambda *a: None)
+    m._own_ports.add(40000)
+    m._remember_own(b"our datagram")
+    assert m._is_own_echo(b"our datagram", ("10.0.0.5", 40000))
+    # Another host that happens to use the same source port is heard.
+    assert not m._is_own_echo(b"their datagram", ("10.0.0.9", 40000))
+    assert not m._is_own_echo(b"our datagram", ("10.0.0.9", 40001))

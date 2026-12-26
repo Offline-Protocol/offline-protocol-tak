@@ -1,0 +1,19 @@
+# Two gateways on one machine for trying things out (see the quickstart).
+# Side A: TAK clients connect to 127.0.0.1:8087. Multicast is off, so the
+# only path to side B is the Offline Protocol mesh on 127.0.0.1:7878.
+
+[gateway]
+name = "lab-a"
+state_dir = "./state-a"
+store_key_env = ""
+status_listen = "127.0.0.1:8088"
+
+[mesh]
+listen = "127.0.0.1:7878"
+lan_discovery = false
+
+[multicast]
+enabled = false
+
+[tcp]
+listen = "127.0.0.1:8087"

@@ -7,6 +7,7 @@ string, so a detail the gateway does not understand passes through unchanged.
 
 from __future__ import annotations
 
+import math
 import time as _time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,16 @@ UNKNOWN = 9999999.0
 #: gateway (or this one) can tell that an event already crossed the mesh.
 FLOW_TAGS = "_flow-tags_"
 FLOW_TAG_PREFIX = "opTak"
+
+#: Deepest element nesting accepted in an event (``<event>`` is level 1).
+#: Real CoT nests a handful of levels; this keeps a crafted event from
+#: exhausting the recursion limit of the XML serializer.
+MAX_DEPTH = 32
+#: Largest magnitude accepted for hae, ce and le (metres). The CoT
+#: "unknown" value 9999999 fits.
+MAX_METRES = 1e8
+#: Times outside this range (ms since the epoch, up to the year 9999) are refused.
+MAX_TIME_MS = 253_402_300_799_999
 
 
 class CotError(ValueError):
@@ -65,9 +76,10 @@ def format_time(ms: int) -> str:
 
 def _num(value: float) -> str:
     """Shortest text that reads back as the same float."""
-    if value == int(value) and abs(value) < 1e15:
+    value = float(value)
+    if math.isfinite(value) and abs(value) < 1e15 and value == int(value):
         return f"{value:.1f}"
-    return repr(float(value))
+    return repr(value)
 
 
 def _float_attr(elem: ET.Element, name: str, default: float | None) -> float:
@@ -80,6 +92,58 @@ def _float_attr(elem: ET.Element, name: str, default: float | None) -> float:
         return float(raw)
     except ValueError as exc:
         raise CotError(f"point {name}={raw!r} is not a number") from exc
+
+
+def check_point(lat: float, lon: float, hae: float, ce: float, le: float) -> None:
+    """Refuse coordinates no TAK client can place: NaN, infinity, latitude
+    outside [-90, 90], longitude outside [-180, 180], or a height or error
+    of absurd size."""
+    for name, value in (("lat", lat), ("lon", lon), ("hae", hae), ("ce", ce), ("le", le)):
+        if not math.isfinite(value):
+            raise CotError(f"point {name}={value!r} is not a finite number")
+    if not -90.0 <= lat <= 90.0:
+        raise CotError(f"point lat={lat!r} is outside -90..90")
+    if not -180.0 <= lon <= 180.0:
+        raise CotError(f"point lon={lon!r} is outside -180..180")
+    for name, value in (("hae", hae), ("ce", ce), ("le", le)):
+        if abs(value) > MAX_METRES:
+            raise CotError(f"point {name}={value!r} is out of range")
+
+
+def check_times(time_ms: int, start_ms: int, stale_ms: int) -> None:
+    for name, value in (("time", time_ms), ("start", start_ms), ("stale", stale_ms)):
+        if not 0 <= value <= MAX_TIME_MS:
+            raise CotError(f"event {name} is out of range")
+
+
+def element_depth(root: ET.Element) -> int:
+    """Nesting depth of an element tree, without recursion."""
+    deepest = 0
+    stack = [(root, 1)]
+    while stack:
+        elem, depth = stack.pop()
+        deepest = max(deepest, depth)
+        if depth > MAX_DEPTH:
+            return depth
+        stack.extend((child, depth + 1) for child in elem)
+    return deepest
+
+
+def check_detail_xml(detail_xml: str | None) -> None:
+    """The inner XML of a detail must be well-formed and not too deep."""
+    if not detail_xml:
+        return
+    try:
+        detail = SafeET.fromstring(f"<detail>{detail_xml}</detail>")
+    except ET.ParseError as exc:
+        raise CotError(f"detail is not well-formed XML: {exc}") from exc
+    except RecursionError as exc:
+        raise CotError("detail is nested too deeply") from exc
+    except Exception as exc:  # defusedxml refusals (entities, DTDs)
+        raise CotError(f"refused detail XML: {exc}") from exc
+    # +1: the detail sits under <event> in the full event.
+    if element_depth(detail) + 1 > MAX_DEPTH:
+        raise CotError(f"detail is nested deeper than {MAX_DEPTH} levels")
 
 
 @dataclass
@@ -203,8 +267,12 @@ def parse_xml(data: bytes | str) -> CotEvent:
         root = SafeET.fromstring(raw)
     except ET.ParseError as exc:
         raise CotError(f"not well-formed XML: {exc}") from exc
+    except RecursionError as exc:
+        raise CotError("event is nested too deeply") from exc
     except Exception as exc:  # defusedxml refusals (entities, DTDs)
         raise CotError(f"refused XML: {exc}") from exc
+    if element_depth(root) > MAX_DEPTH:
+        raise CotError(f"event is nested deeper than {MAX_DEPTH} levels")
     if root.tag != "event":
         raise CotError(f"root element is <{root.tag}>, not <event>")
     uid = root.get("uid")
@@ -221,6 +289,17 @@ def parse_xml(data: bytes | str) -> CotEvent:
     if point is None:
         raise CotError("event has no point")
     detail = root.find("detail")
+    check_times(time_ms, start_ms, stale_ms)
+    lat = _float_attr(point, "lat", None)
+    lon = _float_attr(point, "lon", None)
+    hae = _float_attr(point, "hae", UNKNOWN)
+    ce = _float_attr(point, "ce", UNKNOWN)
+    le = _float_attr(point, "le", UNKNOWN)
+    check_point(lat, lon, hae, ce, le)
+    try:
+        detail_xml = _inner_xml(detail) if detail is not None else None
+    except RecursionError as exc:  # depth is checked above; belt and braces
+        raise CotError("event is nested too deeply") from exc
     return CotEvent(
         uid=uid,
         type=etype,
@@ -228,16 +307,16 @@ def parse_xml(data: bytes | str) -> CotEvent:
         start_ms=start_ms,
         stale_ms=stale_ms,
         how=root.get("how") or "m-g",
-        lat=_float_attr(point, "lat", None),
-        lon=_float_attr(point, "lon", None),
-        hae=_float_attr(point, "hae", UNKNOWN),
-        ce=_float_attr(point, "ce", UNKNOWN),
-        le=_float_attr(point, "le", UNKNOWN),
+        lat=lat,
+        lon=lon,
+        hae=hae,
+        ce=ce,
+        le=le,
         access=root.get("access"),
         qos=root.get("qos"),
         opex=root.get("opex"),
         version=root.get("version") or "2.0",
-        detail_xml=_inner_xml(detail) if detail is not None else None,
+        detail_xml=detail_xml,
         wire_size=len(raw),
     )
 

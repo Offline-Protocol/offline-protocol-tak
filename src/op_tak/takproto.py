@@ -14,13 +14,14 @@ Framing:
 
 from __future__ import annotations
 
+import math
 import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from defusedxml import ElementTree as SafeET
 
-from .cot import CotError, CotEvent, _inner_xml
+from .cot import CotError, CotEvent, _inner_xml, check_detail_xml, check_point, check_times
 
 MAGIC = 0xBF
 PROTO_VERSION = 1
@@ -189,8 +190,8 @@ def _structurable(elem: ET.Element, attrs: list[tuple[str, int, str]]) -> bool:
         try:
             if kind == "uint" and (int(raw) < 0 or str(int(raw)) != raw.strip()):
                 return False
-            if kind == "double":
-                float(raw)
+            if kind == "double" and not math.isfinite(float(raw)):
+                return False
         except ValueError:
             return False
     return True
@@ -279,7 +280,9 @@ def _fmt(kind: str, value) -> str:
         return str(value)
     if kind == "double":
         v = float(value)
-        return f"{v:.1f}" if v == int(v) and abs(v) < 1e15 else repr(v)
+        if not math.isfinite(v):
+            raise ProtoError(f"detail number {v!r} is not finite")
+        return f"{v:.1f}" if abs(v) < 1e15 and v == int(v) else repr(v)
     return value
 
 
@@ -345,6 +348,12 @@ def decode_message(data: bytes) -> tuple[CotEvent | None, TakControl | None]:
     )
     if event.stale_ms == 0:
         raise ProtoError("cotEvent has no staleTime")
+    try:
+        check_times(event.time_ms, event.start_ms, event.stale_ms)
+        check_point(event.lat, event.lon, event.hae, event.ce, event.le)
+        check_detail_xml(event.detail_xml)
+    except CotError as exc:
+        raise ProtoError(str(exc)) from exc
     return event, control
 
 

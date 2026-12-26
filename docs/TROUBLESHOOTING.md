@@ -35,6 +35,16 @@ gateway gives its TAK clients, and `op-tak-gateway send --to
   a new identity. Update the entry with its new address
   (`op-tak-gateway address`).
 - **Different `app_label`.** All gateways need the same `mesh.app_label`.
+- **Named but never answering.** A gateway that another gateway's hello
+  names shows in `mesh.gateways` with `"proved": false`. It gets hellos
+  but no events until it answers one. If it stays unproved, it cannot
+  reach you back (check its `mesh.peers` and firewall), or your address is
+  not in its `mesh.allowed_gateways`.
+- **It was there and is gone.** A learned gateway silent for
+  `mesh.gateway_expiry` (30 minutes) is dropped, with the log line
+  `forgot gateway off1...: not heard from for ... s`. It comes back with
+  its next hello once a link exists. For a site that should keep getting
+  queued traffic while it is dark, list it in `mesh.gateways`.
 - **Clock.** Hellos expire after 2 minutes. A gateway whose clock is more
   than that behind or ahead may discard them.
 
@@ -72,12 +82,38 @@ The gateways see each other, but phones do not show the other side.
 | `to_mesh.out_of_order` | An older position than the newest one seen for that uid | Normal when the same position arrives late on a second path |
 | `to_mesh.too_large` | Larger than `max_event_bytes` | Raise it only if the link can carry it |
 | `to_mesh.addressed` | A direct or team chat, or a `<marti><dest>` list | See `forward.addressed_events` |
+| `from_mesh.addressed` | The same, arriving from a gateway set to `"broadcast"` while this one is set to `"drop"` | Set `addressed_events` the same on both |
 | `to_mesh.already_bridged` | It came from another gateway | Expected; see loop prevention in ARCHITECTURE.md |
 | `to_mesh.control` | A ping or protocol message | Expected |
 | `from_mesh.*` | The same checks on the receiving side, with the receiving gateway's rules | Make the rules match on both sides |
 
 Also look at `scheduler.stale_in_queue` (events waited too long for the
 link) and `scheduler.queue_overflow` (the queue was full).
+
+Events that never reach the policy at all were refused when parsed: look
+at `rx_bad` for the client under `tcp.clients[]`, or under `multicast`, and
+run with `gateway.log_level = "debug"` to see the reason (for example
+`point lat=999.0 is outside -90..90`, `point hae=nan is not a finite
+number`, or `nested deeper than 32 levels`). Fix the sending software;
+the gateway will not pass such events on. `rx_errors` or `tx_errors` above
+zero point to a gateway bug: please report it with the log.
+
+## A client that connects later sees positions but not earlier chat
+
+That is the default. A client that connects to the TCP or TLS endpoint is
+shown the newest position, marker, route, drawing and emergency per uid
+(`local.replay_types`), and `gateway.local.replayed` in `/status` counts
+them. GeoChat that arrived before it connected is not replayed; add
+`"b-t-f"` to `local.replay_types` if your users expect it. A phone on
+multicast gets no replay; it sees each device's next SA.
+
+## Direct messages between two phones on one gateway do not arrive
+
+With `forward.addressed_events = "drop"` (the default), direct and team
+chat goes only to the TAK Server uplink, which knows who is who. With no
+uplink it is dropped (`gateway.local.addressed_not_bridged` counts it).
+Use All Chat Rooms, connect the gateway to a TAK Server, or set
+`addressed_events = "broadcast"` if every user may read every message.
 
 ## Positions lag, or update slowly on the far side
 
@@ -129,6 +165,7 @@ link) and `scheduler.queue_overflow` (the queue was full).
 | `no mesh carrier started` | Every transport failed. Usually `mesh.listen` port in use (another gateway, or two on one host): pick another port |
 | `Address already in use` | Another process has 8087, 8088 or 7878. Change `tcp.listen`, `gateway.status_listen` or `mesh.listen` |
 | `GLIBC_2.34 not found` | The SDK needs a newer Linux (Debian 12, Ubuntu 22.04, Raspberry Pi OS bookworm or later) |
+| `configuration error: /etc/op-tak/gateway.toml: cannot read it (Permission denied)` under systemd | The service runs as `op-tak` and must be able to enter `/etc/op-tak` and read the file: `sudo chgrp op-tak /etc/op-tak /etc/op-tak/gateway.toml && sudo chmod 0750 /etc/op-tak && sudo chmod 0640 /etc/op-tak/gateway.toml`. Do the same for `/etc/op-tak/certs` and the files in it |
 
 ## Collect a report
 

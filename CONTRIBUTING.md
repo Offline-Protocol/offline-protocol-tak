@@ -43,6 +43,12 @@ taky server and two gateways.
   made-up callsigns, uids and places only.
 - Never commit keys, certificates or tokens. Tests generate their own.
 - Keep `docs/CONFIGURATION.md` in step with `src/op_tak/config.py`.
+- Example configs live in `examples/configs` and are copied into
+  `src/op_tak/examples` so they ship in the wheel and binary. Change both;
+  a unit test fails when they differ.
+- Changes to the service install steps go in `docs/INTEGRATION.md`, the
+  comments in `deploy/systemd/op-tak-gateway.service` and
+  `packaging/systemd-check.sh` (which CI runs) together.
 - The mesh wire format (`src/op_tak/envelope.py`) is shared by every
   deployed gateway. Changes must stay readable by 0.1 gateways or use a new
   prefix or flag, and need a note in the changelog.

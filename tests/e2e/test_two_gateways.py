@@ -344,8 +344,9 @@ async def test_gateways_out_of_range_learn_each_other_through_a_middle_gateway(t
     await c.start()
     try:
         deadline = time.monotonic() + 60
-        def knows(x, y):
-            return any(g["address"] == y.mesh.address for g in x.mesh.status()["gateways"])
+        # A and C send each other traffic only once each has answered the
+        # other's hello (a name in B's hello is a hint, not a target).
+        knows = Pair._knows
         while time.monotonic() < deadline and not (knows(a, c) and knows(c, a)):
             await asyncio.sleep(0.2)
         assert knows(a, c) and knows(c, a), (a.mesh.status(), c.mesh.status())
@@ -404,7 +405,7 @@ async def test_allowed_gateways_keeps_out_an_unlisted_gateway(tmp_path):
     from op_tak.gateway import Gateway
     from op_tak.selftest import gateway_config
 
-    # Learn B's address first, then restart A with the allowlist.
+    # B first, so A's allowlist and pinned peer entry can name its address.
     b = Gateway(gateway_config(tmp_path / "b", "bravo", []))
     await b.start()
     # The peer entry also pins B's address: the SDK closes the stream if the
@@ -437,3 +438,128 @@ async def test_allowed_gateways_keeps_out_an_unlisted_gateway(tmp_path):
     finally:
         for gw in (c, a, b):
             await gw.stop()
+
+
+async def _wait(cond, timeout, what):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+async def test_store_and_forward_while_the_far_gateway_is_down_and_superseded_positions(tmp_path):
+    """B goes away. A keeps a chat and positions for it in the SDK's sealed
+    queue; a newer position withdraws the queued older one. B comes back
+    with the same identity and state, and gets the chat and only the newest
+    position. A TAK client that connects to B afterwards is shown both
+    (the position through the replay of recent SA, the chat because this
+    test adds GeoChat to local.replay_types)."""
+    from op_tak.gateway import Gateway
+    from op_tak.selftest import gateway_config
+
+    rules = [
+        {"name": "chat", "types": ["b-t-f"], "mode": "reliable", "priority": "high", "max_age": "1h"},
+        {"name": "positions", "types": ["a-*"], "mode": "latest", "priority": "medium", "min_interval": "1s",
+         "max_age": "5m"},
+    ]
+    a = Gateway(gateway_config(tmp_path / "a", "alpha", [], {"forward": {"rules": rules}}))
+    await a.start()
+    port = a.mesh.listen_port
+    extra_b = {"local": {"replay_types": ["a-*", "b-t-f"]}}
+    b = Gateway(gateway_config(tmp_path / "b", "bravo", [f"127.0.0.1:{port}"], extra_b))
+    await b.start()
+    b_address = b.mesh.address
+    try:
+        await _wait(lambda: Pair._knows(a, b) and Pair._knows(b, a), 30, "the two gateways to link")
+        await b.stop()
+        await _wait(
+            lambda: b_address not in a.mesh.neighbors
+            and b_address not in a.mesh.status()["peer_stream_connected"],
+            30,
+            "A to notice that B left",
+        )
+        ca = await TakClient.connect(a.tcp.port)
+        chat = vector("geochat-all.xml", uid="GeoChat.A.All Chat Rooms.while-down")
+        p1 = vector("pli-atak.xml", uid="QUEUED-MOVER")
+        ca.send(chat)
+        ca.send(p1)
+        stats = a.mesh.stats
+        await _wait(lambda: stats.sends_reliable >= 2, 15, "A to queue the chat and the first position")
+        assert stats.sends_ephemeral == 0  # B is not connected: nothing goes unacknowledged
+        await asyncio.sleep(1.2)  # past the position rule's min_interval
+        p2 = replace(p1, time_ms=p1.time_ms + 1500, lat=p1.lat + 0.001)
+        ca.send(p2)
+        await _wait(lambda: stats.superseded_cancelled >= 1, 15, "A to withdraw the superseded position")
+
+        # B comes back: same state directory, so the same identity and MLS state.
+        seen: list[tuple[str, int]] = []
+        b = Gateway(gateway_config(tmp_path / "b", "bravo", [f"127.0.0.1:{port}"], extra_b))
+        original = b.on_mesh_event
+
+        def record(sender, event, meta):
+            seen.append((event.uid, event.time_ms))
+            original(sender, event, meta)
+
+        b.on_mesh_event = record
+        t_back = time.monotonic()
+        await b.start()
+        assert b.mesh.address == b_address
+        await _wait(
+            lambda: (chat.uid, chat.time_ms) in seen and (p1.uid, p2.time_ms) in seen, 60,
+            f"the queued events to reach B (seen {seen}, a={a.mesh.status()['stats']})",
+        )
+        delivered_after = round(time.monotonic() - t_back, 2)
+        await asyncio.sleep(2)
+        assert (p1.uid, p1.time_ms) not in seen, seen  # withdrawn, never delivered
+        assert sorted(seen) == sorted([(chat.uid, chat.time_ms), (p1.uid, p2.time_ms)]), seen
+        cb = await TakClient.connect(b.tcp.port)
+        await cb.wait_for(lambda x: x.uid == chat.uid, 10)
+        got = await cb.wait_for(lambda x: x.uid == p1.uid, 10)
+        assert got.time_ms == p2.time_ms and got.lat == pytest.approx(p2.lat)
+        assert b.counters["local.replayed"] >= 2
+        print(f"queued events delivered {delivered_after} s after B started")
+        await ca.close()
+        await cb.close()
+    finally:
+        await a.stop()
+        await b.stop()
+
+
+async def test_queued_chat_survives_a_restart_of_the_sending_gateway(tmp_path):
+    """B is down; A queues a chat for it, then A itself restarts. The SDK's
+    sealed pending queue in A's state directory still holds the chat, and B
+    gets it when it comes back."""
+    from op_tak.gateway import Gateway
+    from op_tak.selftest import gateway_config
+
+    a_listen = {"mesh": {"listen": "127.0.0.1:0"}}
+    a = Gateway(gateway_config(tmp_path / "a", "alpha", [], a_listen))
+    await a.start()
+    port = a.mesh.listen_port
+    b = Gateway(gateway_config(tmp_path / "b", "bravo", [f"127.0.0.1:{port}"]))
+    await b.start()
+    try:
+        await _wait(lambda: Pair._knows(a, b) and Pair._knows(b, a), 30, "the two gateways to link")
+        b_address = b.mesh.address
+        await b.stop()
+        await _wait(lambda: b_address not in a.mesh.status()["peer_stream_connected"], 30, "A to notice B left")
+        ca = await TakClient.connect(a.tcp.port)
+        chat = vector("geochat-all.xml", uid="GeoChat.A.All Chat Rooms.across-restart")
+        ca.send(chat)
+        await _wait(lambda: a.mesh.stats.sends_reliable >= 1, 15, "A to queue the chat")
+        await ca.close()
+        await a.stop()
+        # A comes back on the same port and state; B is told only its endpoint.
+        a = Gateway(gateway_config(tmp_path / "a", "alpha", [], {"mesh": {"listen": f"127.0.0.1:{port}"}}))
+        await a.start()
+        seen: list[str] = []
+        b = Gateway(gateway_config(tmp_path / "b", "bravo", [f"127.0.0.1:{port}"]))
+        original = b.on_mesh_event
+        b.on_mesh_event = lambda s, e, m: (seen.append(e.uid), original(s, e, m))
+        await b.start()
+        await _wait(lambda: chat.uid in seen, 60, f"the chat queued before A restarted to reach B (seen {seen})")
+    finally:
+        await a.stop()
+        await b.stop()

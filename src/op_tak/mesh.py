@@ -45,6 +45,12 @@ HELLO_INTERVAL_S = 60.0
 HELLO_RETRY_S = 5.0
 HELLO_REMOTE_RETRY_S = 30.0
 CARRIER_START_TIMEOUT_S = 20.0
+#: Addresses taken from one hello; the rest are ignored.
+MAX_HINTS_PER_HELLO = 16
+#: Unproved addresses (named by another gateway, not yet answered) kept at once.
+MAX_UNPROVED = 16
+#: An unproved address that has not answered for this long is dropped.
+HINT_EXPIRY_S = 600.0
 
 OnEvent = Callable[[str, CotEvent, dict[str, Any]], None]
 
@@ -337,8 +343,8 @@ class SdkMesh:
             if peer is not None:
                 peer.callsign = hello.callsign
             if self.cfg.mesh.learn_gateways:
-                for hinted in hello.known:
-                    if hinted != self.address:
+                for hinted in hello.known[:MAX_HINTS_PER_HELLO]:
+                    if hinted != self.address and hinted not in self.peers:
                         self._learn(hinted, proved=False)
             if not hello.reply:
                 self._send_hello(sender, reply=True)
@@ -352,11 +358,20 @@ class SdkMesh:
         if peer is None:
             if not self.cfg.mesh.learn_gateways:
                 return None
-            learned = [a for a, p in self.peers.items() if not p.static]
+            unproved = [a for a, p in self.peers.items() if not p.static and not p.proved]
+            if not proved and len(unproved) >= MAX_UNPROVED:
+                self._drop_peer(unproved[0], "too many unanswered gateway hints")
+                unproved.pop(0)
             if len(self.peers) >= self.cfg.mesh.max_gateways:
-                if not learned:
+                # Make room: an unanswered hint goes first, then (only for a
+                # gateway that proved itself) the least recently heard one.
+                # A hint never pushes out a gateway that answered.
+                victims = unproved or (
+                    [a for a, p in self.peers.items() if not p.static and p.proved] if proved else []
+                )
+                if not victims:
                     return None
-                del self.peers[learned[0]]
+                self._drop_peer(victims[0], "peer set full")
             peer = GatewayPeer(address=address)
             self.peers[address] = peer
             logger.info("learned gateway %s (%s)", address, "proved" if proved else "named by another gateway")
@@ -369,6 +384,52 @@ class SdkMesh:
             self._announce(except_for=address)
         self.peers.move_to_end(address)
         return peer
+
+    def _drop_peer(self, address: str, why: str) -> None:
+        peer = self.peers.pop(address, None)
+        if peer is None:
+            return
+        self._hello_at.pop(address, None)
+        for key in [k for k in self._outstanding if k[1] == address]:
+            self._id_to_key.pop(self._outstanding.pop(key), None)
+        logger.info("forgot gateway %s: %s", address, why)
+
+    def _expire(self, now: float | None = None) -> None:
+        """Forget learned gateways that have gone quiet, unanswered hints, and
+        hello times for addresses no longer tracked."""
+        now = time.time() if now is None else now
+        expiry = self.cfg.mesh.gateway_expiry
+        for address, p in list(self.peers.items()):
+            if p.static:
+                continue
+            idle = now - p.last_heard
+            if not p.proved and idle > HINT_EXPIRY_S:
+                self._drop_peer(address, f"named by another gateway but silent for {idle:.0f} s")
+            elif p.proved and expiry > 0 and idle > expiry:
+                self._drop_peer(address, f"not heard from for {idle:.0f} s")
+        mono = time.monotonic()
+        for address, at in list(self._hello_at.items()):
+            if address not in self.peers and address not in self.neighbors and mono - at > HELLO_INTERVAL_S:
+                del self._hello_at[address]
+
+    def _keepalive_interval(self) -> float:
+        expiry = self.cfg.mesh.gateway_expiry
+        return max(HELLO_INTERVAL_S, expiry / 4) if expiry > 0 else 0.0
+
+    def _keepalive(self, now: float | None = None) -> None:
+        """Greet a learned gateway we have not heard from in a while, so that
+        a quiet but present gateway answers and is not expired."""
+        interval = self._keepalive_interval()
+        if interval <= 0:
+            return
+        now = time.time() if now is None else now
+        mono = time.monotonic()
+        for address, p in list(self.peers.items()):
+            if p.static or not p.proved or now - p.last_heard < interval:
+                continue
+            last = self._hello_at.get(address)
+            if last is None or mono - last >= interval:
+                self._send_hello(address)
 
     def _announce(self, except_for: str) -> None:
         """A gateway just proved itself: tell the others, so gateways that are
@@ -398,9 +459,14 @@ class SdkMesh:
         a hello sent before the session formed, or lost, is not the last word."""
         while True:
             await asyncio.sleep(HELLO_RETRY_S)
-            for peer in list(self.neighbors) + [a for a, p in self.peers.items() if not p.proved]:
-                if peer != self.address and self.allowed(peer):
-                    self._maybe_hello(peer)
+            try:
+                self._expire()
+                for peer in list(self.neighbors) + [a for a, p in self.peers.items() if not p.proved]:
+                    if peer != self.address and self.allowed(peer):
+                        self._maybe_hello(peer)
+                self._keepalive()
+            except Exception:
+                logger.exception("gateway hello loop failed; continuing")
 
     def _send_hello(self, peer: str, reply: bool = False) -> None:
         if self._pm is None:
@@ -426,7 +492,12 @@ class SdkMesh:
     # -- sending -------------------------------------------------------------
 
     def targets(self) -> list[str]:
-        return [a for a in self.peers if a != self.address and self.allowed(a)]
+        """Gateways that get a copy of each event: listed ones, and learned
+        ones that proved themselves by answering. A gateway that is only named
+        in another's hello gets a hello, not traffic, until it answers."""
+        return [
+            a for a, p in self.peers.items() if a != self.address and self.allowed(a) and (p.static or p.proved)
+        ]
 
     def send_event(self, event: CotEvent, rule: Rule) -> int:
         """Fan one event out to every known gateway. Returns how many took it."""
@@ -520,6 +591,7 @@ class SdkMesh:
                     "direct": p.address in self.neighbors or p.address in connected,
                     "events_sent": p.events_sent,
                     "events_received": p.events_received,
+                    "last_heard_s_ago": round(time.time() - p.last_heard, 1) if p.last_heard else None,
                 }
                 for p in self.peers.values()
             ],
