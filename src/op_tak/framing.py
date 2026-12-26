@@ -27,6 +27,9 @@ class StreamDecoder:
     def __init__(self, max_message: int = 1 << 20) -> None:
         self._buf = bytearray()
         self._max = max_message
+        #: How far the buffer has been searched for the end of the current
+        #: XML event, so a message fed in many small pieces is scanned once.
+        self._scanned = 0
 
     def feed(self, data: bytes) -> list[tuple[str, bytes]]:
         self._buf.extend(data)
@@ -48,6 +51,7 @@ class StreamDecoder:
             i += 1
         if i:
             del buf[:i]
+            self._scanned = 0
         if not buf:
             return None
         if buf[0] == MAGIC:
@@ -63,6 +67,7 @@ class StreamDecoder:
                 return None
             body = bytes(buf[pos : pos + length])
             del buf[: pos + length]
+            self._scanned = 0
             return ("proto", body)
         if buf[0] == ord("<"):
             match = _EVENT_OPEN.search(buf)
@@ -77,12 +82,15 @@ class StreamDecoder:
             if tag_end != -1 and buf[tag_end - 1 : tag_end] == b"/":
                 body = bytes(buf[: tag_end + 1])
                 del buf[: tag_end + 1]
+                self._scanned = 0
                 return ("xml", body)
-            end = buf.find(_EVENT_CLOSE, start)
+            end = buf.find(_EVENT_CLOSE, max(start, self._scanned - len(_EVENT_CLOSE) + 1))
             if end == -1:
+                self._scanned = len(buf)
                 return None
             end += len(_EVENT_CLOSE)
             body = bytes(buf[:end])
             del buf[:end]
+            self._scanned = 0
             return ("xml", body)
         raise FramingError(f"unexpected byte 0x{buf[0]:02x} at the start of a message")

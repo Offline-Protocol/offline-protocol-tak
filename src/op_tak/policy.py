@@ -4,6 +4,7 @@ tested with a fake clock."""
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -13,6 +14,12 @@ from .config import Config, Rule
 from .cot import CotEvent
 
 Clock = Callable[[], float]
+
+
+def digest(key: object) -> bytes:
+    """A fixed-size key for the caches, so their memory does not depend on
+    how long the uids in the traffic are."""
+    return hashlib.blake2b(repr(key).encode("utf-8", "backslashreplace"), digest_size=16).digest()
 
 
 class DedupCache:
@@ -25,7 +32,7 @@ class DedupCache:
         self._window = window_s
         self._max = max_entries
         self._clock = clock
-        self._seen: OrderedDict[tuple[str, int], float] = OrderedDict()
+        self._seen: OrderedDict[bytes, float] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self._seen)
@@ -42,13 +49,14 @@ class DedupCache:
     def seen(self, key: tuple[str, int]) -> bool:
         now = self._clock()
         self._prune(now)
-        expires = self._seen.get(key)
+        expires = self._seen.get(digest(key))
         return expires is not None and expires > now
 
     def add(self, key: tuple[str, int], ttl_s: float | None = None) -> None:
         now = self._clock()
-        self._seen[key] = now + max(self._window, ttl_s or 0.0)
-        self._seen.move_to_end(key)
+        k = digest(key)
+        self._seen[k] = now + max(self._window, ttl_s or 0.0)
+        self._seen.move_to_end(k)
         self._prune(now)
 
     def check_and_add(self, key: tuple[str, int], ttl_s: float | None = None) -> bool:
@@ -125,8 +133,8 @@ class Policy:
         self.dedup = DedupCache(fwd.dedup_window, fwd.dedup_max_entries, clock)
         #: Newest time forwarded per uid, so an older copy of a moving track
         #: arriving late does not move it backwards.
-        self._latest: OrderedDict[str, int] = OrderedDict()
-        self._last_sent: dict[tuple[str, str], float] = {}
+        self._latest: OrderedDict[bytes, int] = OrderedDict()
+        self._last_sent: dict[bytes, float] = {}
         self.counters = Counters()
 
     def _common(self, event: CotEvent, direction: str) -> Verdict:
@@ -147,12 +155,13 @@ class Policy:
         ttl = min(86400.0, max(0.0, (event.stale_ms - now) / 1000))
         if not self.dedup.check_and_add(event.dedup_key, ttl):
             return Verdict(False, "duplicate", rule)
-        newest = self._latest.get(event.uid)
+        uid_key = digest(event.uid)
+        newest = self._latest.get(uid_key)
         if rule.mode == "latest" and newest is not None and event.time_ms < newest:
             return Verdict(False, "out_of_order", rule)
         if newest is None or event.time_ms > newest:
-            self._latest[event.uid] = event.time_ms
-            self._latest.move_to_end(event.uid)
+            self._latest[uid_key] = event.time_ms
+            self._latest.move_to_end(uid_key)
             while len(self._latest) > fwd.dedup_max_entries:
                 self._latest.popitem(last=False)
         return Verdict(True, "ok", rule)
@@ -185,13 +194,13 @@ class Policy:
         """latest mode: seconds until this uid may be sent again (0 = now)."""
         if rule.mode != "latest" or rule.min_interval <= 0:
             return 0.0
-        last = self._last_sent.get((rule.name, uid))
+        last = self._last_sent.get(digest((rule.name, uid)))
         if last is None:
             return 0.0
         return max(0.0, last + rule.min_interval - self._clock())
 
     def mark_sent(self, rule: Rule, uid: str) -> None:
-        self._last_sent[(rule.name, uid)] = self._clock()
+        self._last_sent[digest((rule.name, uid))] = self._clock()
         if len(self._last_sent) > self.cfg.forward.dedup_max_entries:
             for key in list(self._last_sent)[: len(self._last_sent) // 2]:
                 del self._last_sent[key]

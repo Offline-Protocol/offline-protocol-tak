@@ -319,7 +319,7 @@ class Gateway:
         return any(fnmatch.fnmatchcase(event.type, pattern) for pattern in local.replay_types)
 
     def _remember_for_replay(self, event: CotEvent) -> None:
-        if not self._replayable(event):
+        if not self._replayable(event) or event.wire_size > self.cfg.forward.max_event_bytes:
             return
         current = self.replay.get(event.uid)
         if current is not None and current.time_ms > event.time_ms:

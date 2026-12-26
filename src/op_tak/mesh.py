@@ -36,6 +36,7 @@ from .envelope import (
     decode_event,
     encode_event,
 )
+from .policy import digest
 
 logger = logging.getLogger("op_tak.mesh")
 
@@ -290,7 +291,9 @@ class SdkMesh:
                     if self.allowed(peer):
                         self._maybe_hello(peer)
             elif etype == "neighbor_lost":
-                self.neighbors.discard(event.get("peer_id"))
+                peer = event.get("peer_id")
+                if isinstance(peer, str):
+                    self.neighbors.discard(peer)
             elif etype == "message_delivered":
                 self.stats.delivered += 1
                 self._forget(event.get("message_id"))
@@ -524,9 +527,10 @@ class SdkMesh:
             pass
         sent = 0
         protocol = self._pm.protocol
+        uid_key = digest(event.uid).hex()
         for peer in self.targets():
             latest = rule.mode == "latest"
-            key = (event.uid, peer)
+            key = (uid_key, peer)
             if latest:
                 previous = self._outstanding.pop(key, None)
                 if previous is not None:
