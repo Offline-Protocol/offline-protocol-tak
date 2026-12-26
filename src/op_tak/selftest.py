@@ -104,7 +104,10 @@ class Pair:
             if self._knows(self.a, self.b) and self._knows(self.b, self.a):
                 return
             await asyncio.sleep(0.1)
-        raise TimeoutError("the two gateways did not find each other over the mesh")
+        raise TimeoutError(
+            "the two gateways did not find each other over the mesh: "
+            f"a={self.a.mesh.status()} b={self.b.mesh.status()}"
+        )
 
     @staticmethod
     def _knows(x: Gateway, y: Gateway) -> bool:

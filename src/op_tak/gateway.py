@@ -277,6 +277,12 @@ class Gateway:
         from_client = source in ("tcp", "tls")
         if event.type.startswith("t-x-"):
             return  # control and pings stay on their connection
+        if event.addressed() and self.cfg.forward.addressed_events == "drop":
+            # Meant for particular people: only the TAK Server can route it.
+            if source in ("tcp", "tls") and local.local_to_server:
+                self._to_server(event)
+            self.counters.inc("local.addressed_not_bridged")
+            return
         if from_client and local.clients_to_clients:
             self._to_clients(event, exclude=conn)
         if source == "multicast" and local.multicast_to_clients:

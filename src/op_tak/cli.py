@@ -1,5 +1,5 @@
 """``op-tak-gateway``: run the gateway, check a configuration, print the mesh
-address, or run the built-in self-test."""
+address, run the built-in self-test, or send and watch test CoT."""
 
 from __future__ import annotations
 
@@ -63,6 +63,69 @@ async def _address(cfg) -> int:
     return 0
 
 
+def _endpoint(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    return host or "127.0.0.1", int(port)
+
+
+async def _send(args) -> int:
+    """Send one test position or All Chat Rooms message to a TAK streaming
+    endpoint (this gateway's, or any TAK Server's TCP input)."""
+    from .cot import format_time, make_event
+    from .selftest import CHAT_DETAIL, TakClient
+
+    host, port = _endpoint(args.to)
+    client = await TakClient.connect(port, host)
+    uid = args.uid or f"op-tak-test-{secrets.token_hex(3)}"
+    if args.chat is not None:
+        event = make_event(f"GeoChat.{uid}.All Chat Rooms.{secrets.token_hex(4)}", "b-t-f", args.lat, args.lon,
+                           stale_s=600, how="h-g-i-g-o")
+        event.detail_xml = (
+            CHAT_DETAIL.replace("SELFTEST-ALPHA", uid).replace("ALPHA-1", args.callsign)
+            .format(mid=secrets.token_hex(8), t=format_time(event.time_ms), text=_xml_text(args.chat))
+        )
+    else:
+        event = make_event(uid, "a-f-G-U-C", args.lat, args.lon, stale_s=300, how="h-e",
+                           detail_xml=f'<contact callsign="{_xml_text(args.callsign)}"/>')
+    client.send(event)
+    await client.writer.drain()
+    await asyncio.sleep(0.3)
+    await client.close()
+    print(f"sent {event.type} uid={event.uid} to {host}:{port}")
+    return 0
+
+
+def _xml_text(text: str) -> str:
+    from xml.sax.saxutils import escape
+
+    return escape(text, {'"': "&quot;"})
+
+
+async def _watch(args) -> int:
+    """Connect to a TAK streaming endpoint and print one line per event."""
+    from .selftest import TakClient
+
+    host, port = _endpoint(args.to)
+    client = await TakClient.connect(port, host)
+    print(f"watching {host}:{port} (Ctrl-C to stop)", flush=True)
+    seen = 0
+    try:
+        while client._task is not None and not client._task.done():
+            while seen < len(client.received):
+                e = client.received[seen]
+                seen += 1
+                text = ""
+                if e.type == "b-t-f" and e.detail_xml and "<remarks" in e.detail_xml:
+                    remarks = e.detail_element().find("remarks")
+                    text = f' text="{(remarks.text or "") if remarks is not None else ""}"'
+                print(f"{e.type} uid={e.uid} lat={e.lat:.5f} lon={e.lon:.5f}{text}", flush=True)
+            await asyncio.sleep(0.1)
+    finally:
+        await client.close()
+    print("connection closed", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="op-tak-gateway",
@@ -79,6 +142,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("keygen", help="print a new random store key (64 hex digits)")
     p_self = sub.add_parser("selftest", help="run two gateways over loopback and pass a position and a chat")
     p_self.add_argument("--timeout", type=float, default=60.0)
+    p_send = sub.add_parser("send", help="send a test position (or --chat TEXT) to a TAK TCP endpoint")
+    p_send.add_argument("--to", default="127.0.0.1:8087", help="host:port (default 127.0.0.1:8087)")
+    p_send.add_argument("--uid")
+    p_send.add_argument("--callsign", default="OP-TAK-TEST")
+    p_send.add_argument("--lat", type=float, default=38.8895)
+    p_send.add_argument("--lon", type=float, default=-77.0352)
+    p_send.add_argument("--chat", metavar="TEXT", help="send an All Chat Rooms GeoChat instead of a position")
+    p_watch = sub.add_parser("watch", help="print the CoT a TAK TCP endpoint sends")
+    p_watch.add_argument("--to", default="127.0.0.1:8087", help="host:port (default 127.0.0.1:8087)")
     args = parser.parse_args(argv)
 
     if args.command is None:
@@ -87,6 +159,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "keygen":
         print(secrets.token_bytes(32).hex())
         return 0
+    if args.command in ("send", "watch"):
+        try:
+            return asyncio.run(_send(args) if args.command == "send" else _watch(args))
+        except KeyboardInterrupt:
+            return 0
+        except OSError as exc:
+            print(f"cannot reach {args.to}: {exc}", file=sys.stderr)
+            return 1
     if args.command == "selftest":
         _setup_logging("warning")
         logging.getLogger("op_tak.mesh").setLevel(logging.ERROR)

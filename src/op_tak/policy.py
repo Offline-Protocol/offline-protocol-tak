@@ -131,6 +131,9 @@ class Policy:
 
     def _common(self, event: CotEvent, direction: str) -> Verdict:
         fwd = self.cfg.forward
+        if event.type.startswith(("t-x-c-", "t-x-takp-")):
+            # Pings and protocol negotiation belong to one connection, whatever the rules say.
+            return Verdict(False, "control")
         if event.wire_size > fwd.max_event_bytes:
             return Verdict(False, "too_large")
         rule = self.cfg.rule_for(event.type)
@@ -156,6 +159,8 @@ class Policy:
 
     def admit_local(self, event: CotEvent) -> Verdict:
         """An event heard on the TAK side, before it goes to the mesh."""
+        if self.cfg.forward.addressed_events == "drop" and event.addressed():
+            return self._count(Verdict(False, "addressed"), "to_mesh")
         if event.crossed_gateway() and not self.cfg.forward.forward_foreign_gateway_traffic:
             # Still remember it, so the copy that arrives over the mesh is a duplicate.
             self.dedup.add(event.dedup_key)

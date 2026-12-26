@@ -254,3 +254,22 @@ def test_rule_rate_limit_on_positions_keeps_the_newest():
     clock.t += 1.0
     item, _ = s.next_ready()
     assert item.event.time_ms == base.time_ms + 4
+
+
+async def test_addressed_chat_is_not_bridged_to_other_clients(pair):
+    a, b, bus = pair
+    c1 = await TakClient.connect(a.tcp.port)
+    c2 = await TakClient.connect(a.tcp.port)
+    cb = await TakClient.connect(b.tcp.port)
+    await asyncio.sleep(0.05)
+    e = vector("geochat-all.xml", uid="GeoChat.X.Bob.dm1")
+    dm = replace(e, detail_xml=e.detail_xml + '<marti><dest callsign="Bob"/></marti>')
+    c1.send(dm)
+    c1.send(vector("pli-atak.xml"))  # a marker that the paths work
+    await c2.wait_for(lambda x: x.type == "a-f-G-U-C", 5)
+    await cb.wait_for(lambda x: x.type == "a-f-G-U-C", 5)
+    await asyncio.sleep(0.3)
+    assert not any(x.uid == dm.uid for x in c2.received + cb.received)
+    assert a.counters["local.addressed_not_bridged"] == 1
+    for c in (c1, c2, cb):
+        await c.close()
