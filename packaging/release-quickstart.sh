@@ -37,7 +37,7 @@ if [ "$(uname -s)" = Linux ]; then
   gh release download "$tag" -R "$repo" -p "op-tak-gateway-*-linux-${arch}.tar.gz"
   sha256sum -c SHA256SUMS --ignore-missing
   mkdir unpack && tar -C unpack -xzf op-tak-gateway-*-linux-"${arch}".tar.gz
-  bin="$(ls unpack/*/op-tak-gateway)"
+  bin="$(cd "$(dirname unpack/*/op-tak-gateway)" && pwd)/op-tak-gateway"
   "$bin" --version | grep -q "$version"
   "$bin" selftest
   "$here/quickstart-check.sh" "$bin"

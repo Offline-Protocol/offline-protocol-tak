@@ -1,0 +1,37 @@
+# Download a published release and follow the README quickstart from it,
+# as a new user would, on x86_64 and arm64 Linux
+# (packaging/release-quickstart.sh). Called by release.yml after each
+# release, and runnable by hand for any tag.
+name: verify-release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v0.1.2
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: README quickstart from release ${{ inputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/release-quickstart.sh "${{ inputs.tag }}" "$GITHUB_REPOSITORY"

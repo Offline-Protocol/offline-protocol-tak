@@ -45,20 +45,9 @@ jobs:
             --title "offline-protocol-tak $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
 
   # Download what was just published and follow the README quickstart from
-  # it, on both Linux architectures.
+  # it, on both Linux architectures (verify-release.yml).
   verify:
     needs: release
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-22.04, ubuntu-22.04-arm]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: README quickstart from the published release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: packaging/release-quickstart.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}
