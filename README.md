@@ -457,7 +457,8 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
   its configuration but not the store key file, answers `/health`, logs
   the `allowed_gateways` warning, and keeps its mesh address across a
   restart.
-- [`release`, job `verify`] After each release is published, it is
+- [`verify-release`, run by `release` and by hand] After each release
+  is published, it is
   downloaded with `gh` on x86_64 and arm64 Linux, checked against
   `SHA256SUMS`, and the README quickstart is followed from it with the
   wheel in a fresh venv and with the binary

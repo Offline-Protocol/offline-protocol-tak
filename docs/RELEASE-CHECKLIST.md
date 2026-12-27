@@ -22,7 +22,8 @@ every item in "Before public distribution" is done.
 6. The `release` workflow builds the wheel, the sdist and both Linux
    binaries, runs the selftest and the quickstart on each, writes
    `SHA256SUMS`, and creates the GitHub Release.
-7. The release workflow's `verify` job downloads the published release on
+7. The release workflow's `verify` job (workflow `verify-release`, which
+   can also be run by hand for any tag) downloads the published release on
    x86_64 and arm64 Linux, checks `SHA256SUMS`, and follows the README
    quickstart with the wheel and the binary
    (`packaging/release-quickstart.sh`). Run the same script on a Mac:
