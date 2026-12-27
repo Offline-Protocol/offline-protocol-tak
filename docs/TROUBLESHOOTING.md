@@ -142,7 +142,7 @@ Use All Chat Rooms, connect the gateway to a TAK Server, or set
 - A very lossy link: `mesh.queues.sdk_retry_queue` and
   `sdk_pending_acks` stay above zero, and `mesh.stats.resent_after_failure`
   goes up when the SDK gives up on a chat or marker and the gateway sends
-  it again. In CI at 50 % packet loss each way, chat took up to about 5
+  it again. In CI at 50 % packet loss each way, chat took up to about 8
   minutes to cross, and a position with 2 minutes to live sometimes
   expired on the way.
 
