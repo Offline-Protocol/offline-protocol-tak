@@ -266,6 +266,7 @@ class SdkMesh:
             state_root=state / "state",
         )
         await self._pm.start()
+        self._apply_retry_config(self._pm.protocol)
         self.address = self._pm.local_address
         if not self.gateway_uid:
             self.gateway_uid = self.cfg.gateway.uid or derive_uid(self.address or "")
@@ -314,6 +315,24 @@ class SdkMesh:
             self._send_hello(address)
         self._hello_task = asyncio.ensure_future(self._hello_loop())
         self._link_task = asyncio.ensure_future(self._link_loop())
+
+    def _apply_retry_config(self, protocol: Any) -> None:
+        """The SDK's retry ladder, with a lower ceiling than its own 300 s.
+        Only messages that were sent and not acknowledged count against
+        max_retries; a peer that cannot be reached at all is not failed by
+        this, and its queue is flushed when it comes back."""
+        from offline_protocol_sdk.offline_protocol import RetryConfig
+
+        protocol.update_retry_config(
+            RetryConfig(
+                max_retries=10,
+                initial_delay_ms=1000,
+                max_delay_ms=int(self.cfg.mesh.retry_max_delay * 1000),
+                backoff_multiplier=2.0,
+                outbox_max_lifetime_ms=604_800_000,
+                pending_message_max_lifetime_ms=604_800_000,
+            )
+        )
 
     @property
     def listen_port(self) -> int | None:
