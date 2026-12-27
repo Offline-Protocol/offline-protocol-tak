@@ -267,16 +267,35 @@ class StreamConnection:
                     break
                 for kind, body in items:
                     self._item(kind, body)
-                with contextlib.suppress(ConnectionError):
-                    await self.writer.drain()
+                # Back-pressure on a client that sends faster than it reads,
+                # but bounded: one that stops reading altogether would
+                # otherwise park here for good, and idle_timeout (which
+                # watches reads) would never fire.
+                try:
+                    await asyncio.wait_for(self.writer.drain(), self.idle_timeout)
+                except TimeoutError:
+                    logger.info("%s has not read for %.0f s, closing", self.name, self.idle_timeout)
+                    self.counters["closed_not_reading"] = 1
+                    break
+                except ConnectionError:
+                    pass
         except (ConnectionError, ssl.SSLError, OSError) as exc:
             logger.info("%s closed: %s", self.name, exc)
         finally:
             if ping_task is not None:
                 ping_task.cancel()
-            with contextlib.suppress(Exception):
-                self.writer.close()
+            self.abort()
             self.closed.set()
+
+    def abort(self) -> None:
+        """Close now, dropping anything still queued: closing politely waits
+        for the buffer to flush, which never happens toward a peer that has
+        stopped reading."""
+        with contextlib.suppress(Exception):
+            if self.writer.transport.get_write_buffer_size():
+                self.writer.transport.abort()
+            else:
+                self.writer.close()
 
     async def _pinger(self) -> None:
         while True:
@@ -364,6 +383,8 @@ class StreamListener:
         self._tasks: set[asyncio.Task[None]] = set()
         self.port: int | None = None
         self.refused = 0
+        #: Clients dropped because they stopped reading what we sent.
+        self.closed_not_reading = 0
 
     async def start(self) -> None:
         host, port = host_port(self.listen, self.source)
@@ -395,6 +416,8 @@ class StreamListener:
             await conn.run()
         finally:
             self.clients.discard(conn)
+            if conn.counters.get("closed_not_reading"):
+                self.closed_not_reading += 1
             logger.info("%s client gone: %s", self.source, peer)
 
     def broadcast(self, event: CotEvent, exclude: Any = None) -> None:
@@ -406,8 +429,7 @@ class StreamListener:
         if self._server is not None:
             self._server.close()
             for conn in list(self.clients):
-                with contextlib.suppress(Exception):
-                    conn.writer.close()
+                conn.abort()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._server.wait_closed(), 5)
             self._server = None
@@ -419,6 +441,7 @@ class StreamListener:
                 {"name": c.name, "protobuf": c.protobuf, "uid": c.peer_uid, **c.counters} for c in self.clients
             ],
             "refused": self.refused,
+            "closed_not_reading": self.closed_not_reading,
         }
 
 
@@ -559,8 +582,7 @@ class ServerLink:
                 await self._task
             self._task = None
         if self.conn is not None:
-            with contextlib.suppress(Exception):
-                self.conn.writer.close()
+            self.conn.abort()
         self.state = "stopped"
 
     def status(self) -> dict[str, Any]:

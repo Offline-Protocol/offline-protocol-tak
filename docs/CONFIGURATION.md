@@ -63,6 +63,7 @@ How this gateway joins the Offline Protocol mesh and finds other gateways.
 | `learn_gateways` | `true` | Add gateways that greet this one to the forwarding set. Gateways that another gateway's hello names are greeted, and join the set once they answer |
 | `allowed_gateways` | `[]` | When not empty, the only `off1...` addresses accepted as gateways. Gateway traffic from any other address is ignored and counted as `rejected_sender`, and nothing is sent to it. Everything in `gateways` must also be listed here. When empty, `run` and `check-config` print a warning, because any gateway that reaches this one and says hello receives what it forwards |
 | `max_gateways` | `64` | Upper bound on the peer set. When it is full, an unanswered hint goes first, then the least recently heard learned gateway; a hint never pushes out a gateway that answered, and listed ones are never evicted |
+| `retry_max_delay` | `"30s"` | Longest pause between the SDK's retries of a message that was sent but not acknowledged. The SDK's own default is 5 minutes, which over a lossy link left chat waiting that long between attempts. Only unacknowledged sends count against the SDK's 10 retries; a gateway that cannot be reached at all keeps its queue and gets it when it comes back. Raise it on slow multi-hop radio paths where an acknowledgement can take longer than a few seconds. Between `"1s"` and `"1h"` |
 | `gateway_expiry` | `"30m"` | A learned gateway not heard from for this long is dropped from the forwarding set (it is learned again from its next hello). Each learned gateway that has been quiet for a quarter of this time is greeted, so a gateway that is present but has nothing to send stays. `0` keeps learned gateways forever. Minimum `"2m"`. Gateways in `gateways` never expire, so list a site there if events should keep queueing for it through a long outage |
 | `prefer_ephemeral` | `true` | For `latest`-mode rules (positions), send without store-and-forward when the peer is directly connected. A missed position is replaced by the next one anyway |
 | `initial_ttl` | `5` | How many mesh hops a message may travel (1 to 16) |
@@ -101,7 +102,7 @@ the gateway as a server with protocol TCP.
 | `listen` | `"0.0.0.0:8087"` | Address and port. Use a specific interface address to keep it off other networks |
 | `offer_protobuf` | `true` | Offer TAK Protocol Version 1 with a TakControl message on connect. Clients that ask switch to protobuf; others stay on XML |
 | `max_clients` | `64` | Further connections are refused (at least 1) |
-| `idle_timeout` | `"300s"` | A client that sends nothing for this long is disconnected. ATAK sends a ping about every 15 seconds. Must be more than 0 |
+| `idle_timeout` | `"300s"` | A client that sends nothing for this long is disconnected, and so is a client that has not read what the gateway sent it for this long. ATAK sends a ping about every 15 seconds. Must be more than 0 |
 
 ## [tls_listen]
 
@@ -159,6 +160,7 @@ a client on the TCP endpoint sees the phones on multicast and the reverse.
 | `replay_to_new_clients` | `true` | A client that connects to the TCP or TLS endpoint first gets the newest unexpired event for each uid that the gateway has passed to its clients, as TAK Server shows a new client the current picture |
 | `replay_types` | `["a-*", "b-m-p-*", "b-m-r", "u-d-*", "u-rb-a", "b-a-o-*", "b-a-g", "b-r-f-h-c"]` | CoT types kept for that replay: positions, markers, routes, drawings, emergencies, CASEVAC. GeoChat is left out by default; add `"b-t-f"` to replay recent All Chat Rooms messages too. Direct and team messages are never replayed |
 | `replay_max_events` | `1000` | Most events kept for the replay, oldest out first. `0` turns the replay off |
+| `replay_persist` | `true` | Keep the replay cache in `state_dir`, sealed with the store key like the SDK's own state, so a client that connects after a gateway restart is still shown the recent picture. Written every 5 seconds when it has changed, and on shutdown; events that went stale while the gateway was down are not replayed. A file sealed with another key is ignored |
 
 Turn these off when another component already does the job, for example
 when the phones are also connected to the same TAK Server.

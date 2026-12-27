@@ -110,6 +110,10 @@ class Hello:
     #: Other gateway addresses this one forwards to (a hint, not a proof).
     known: list[str] = field(default_factory=list)
     reply: bool = False
+    #: The sender's wall clock when it made the hello (ms since the epoch),
+    #: so the receiver can tell when the two clocks disagree. 0 = not sent
+    #: (a gateway older than 0.1.2).
+    sent_ms: int = 0
 
     def encode(self) -> str:
         body: dict[str, Any] = {"t": "hello", "gw": self.gateway_uid, "cs": self.callsign, "v": self.version}
@@ -117,6 +121,8 @@ class Hello:
             body["known"] = self.known
         if self.reply:
             body["reply"] = True
+        if self.sent_ms:
+            body["ts"] = self.sent_ms
         return CONTROL_PREFIX + json.dumps(body, separators=(",", ":"))
 
 
@@ -132,10 +138,14 @@ def decode_control(content: str) -> Hello:
     known = body.get("known") or []
     if not isinstance(known, list):
         known = []
+    ts = body.get("ts")
+    # bool is an int in Python; a hello time is a plain integer in a sane range.
+    sent_ms = ts if isinstance(ts, int) and not isinstance(ts, bool) and 0 < ts < 2**53 else 0
     return Hello(
         gateway_uid=str(body.get("gw", ""))[:128],
         callsign=str(body.get("cs", ""))[:64],
         version=str(body.get("v", ""))[:32],
         known=[k for k in known if isinstance(k, str) and k.startswith("off1") and len(k) < 128][:64],
         reply=bool(body.get("reply")),
+        sent_ms=sent_ms,
     )

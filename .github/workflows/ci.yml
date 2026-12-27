@@ -56,6 +56,17 @@ jobs:
         timeout-minutes: 15
 
   interop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - link: clean
+            netem: ""
+            wait: "45"
+          - link: impaired
+            netem: "loss 20% delay 200ms 50ms distribution normal"
+            wait: "180"
+    name: interop (${{ matrix.link }})
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,9 +76,12 @@ jobs:
       - run: python -m pip install -q pytest
       - name: Start two isolated TAK sites, taky, PyTAK clients and two gateways
         run: tests/interop/run.sh up
+      - name: Impair the mesh link between the gateways (${{ matrix.netem || 'none' }})
+        if: matrix.netem != ''
+        run: tests/interop/run.sh impair "${{ matrix.netem }}"
       - name: Interop tests (PyTAK and taky on both sides, mesh only in between)
-        run: python -m pytest tests/interop -v -p no:cacheprovider
-        timeout-minutes: 15
+        run: IOP_WAIT=${{ matrix.wait }} python -m pytest tests/interop -v -p no:cacheprovider
+        timeout-minutes: 25
       - name: Logs and gateway status
         if: always()
         run: tests/interop/run.sh logs

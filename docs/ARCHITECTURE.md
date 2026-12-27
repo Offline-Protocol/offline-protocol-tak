@@ -109,7 +109,12 @@ flowchart LR
      gateway is cancelled if it has not left yet, and when the gateway is
      directly connected the send is ephemeral (no store and forward). If
      an ephemeral send is not possible (no session yet) it falls back to a
-     normal send.
+     normal send. The gateway remembers the newest ephemeral position per
+     uid for each gateway for 90 seconds; if that gateway then stops being
+     directly connected (a dead TCP link takes the SDK up to about 45
+     seconds to notice), those positions are sent again with store and
+     forward, so the far side does not keep showing where a unit was
+     before the outage.
 7. **The SDK** encrypts the message end to end with MLS for that
    recipient, picks a transport (peer streams over TCP, Bluetooth LE, the
    relay), carries it across intermediate Offline Protocol devices if
@@ -236,14 +241,15 @@ has worked numbers.
 | What fails | What happens |
 |------------|--------------|
 | The link between gateways | The SDK holds reliable events (chat, markers, emergencies) and delivers them when a path returns, unless they have gone stale or passed `max_age`. Positions in the queue are replaced by newer ones: the queued older one is withdrawn (`superseded_cancelled`), so after a gap the far side gets the current picture, not a replay. CI tests this: with the far gateway stopped, a chat and two positions are queued, and after it restarts it gets the chat and only the newer position |
-| A gateway restarts | Its identity and the SDK's pending queue survive in `state_dir`; CI tests that a chat queued before the sending gateway restarts is still delivered. The duplicate memory and the replay cache do not survive, so the first replay from a TAK Server after a restart may send events again; receivers drop them if they still remember them |
+| A gateway restarts | Its identity, the SDK's pending queue and the replay cache for late-joining clients survive in `state_dir`, sealed with the store key; CI tests that a chat queued before the sending gateway restarts is still delivered, and that a client connecting after a restart (SIGTERM or SIGKILL) is shown recent SA. A SIGKILL loses up to the last 5 seconds of the replay cache. The duplicate memory does not survive, so the first replay from a TAK Server after a restart may send events again; receivers drop them if they still remember them |
 | A gateway stays silent past `mesh.gateway_expiry` | It is dropped from the peer set (unless listed in `mesh.gateways`) and new events stop being queued for it. It is learned again from its next hello |
 | A TAK client disconnects | It is removed. Its events already admitted keep going |
+| A TAK client stops reading but keeps the connection | Once its 1 MiB buffer is full and it has read nothing for `idle_timeout`, it is disconnected (`closed_not_reading`) and its slot is freed |
 | A slow TAK client | Writes to it are buffered up to 1 MiB, then the gateway drops events for that client (`tx_dropped`) rather than block the others |
 | The TAK Server goes away | The link reconnects with backoff (`reconnect_min` to `reconnect_max`). Events for the server are not queued while it is down; the server's own clients catch up from the server |
 | One mesh carrier does not start (no Bluetooth adapter, relay down) | Logged, shown in `/status` under `mesh.carriers`, and the others run. If none start, the gateway exits with an error |
 | Malformed or hostile input | XML is parsed with `defusedxml` (no entity expansion, no external entities). Impossible coordinates, non-finite numbers, out-of-range times and nesting deeper than 32 levels are refused at parse time, for XML and protobuf alike. A stream message over 512 KiB closes that connection, and events over `max_event_bytes` are never forwarded. Compressed mesh payloads are refused if they inflate past 256 KiB. Unknown envelope versions are refused. An unexpected error while handling one event is logged and counted (`rx_errors`), and the connection stays open |
-| Clock skew | Events are judged stale by the receiving gateway's clock. A gateway minutes behind will drop fresh events as stale; keep clocks on GPS or NTP |
+| Clock skew | Events are judged stale by the receiving gateway's clock. A gateway minutes behind will drop fresh events as stale; keep clocks on GPS or NTP. Past the SDK's freshness window the two gateways do not connect at all, and both log `STALE_CONTROL_FRAME` and count it under `mesh.security_warnings`. Gateway expiry and keepalives use the monotonic clock, so a wall-clock step (an NTP or GPS fix on a box with no clock battery) does not drop or keep gateways wrongly |
 
 ## The wire format between gateways
 

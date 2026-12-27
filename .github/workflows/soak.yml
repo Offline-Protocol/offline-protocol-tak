@@ -1,0 +1,44 @@
+# The long soak: two gateway processes in network namespaces over a lossy,
+# delayed link, steady positions, chat and markers both ways for 25 minutes.
+# Samples memory and every queue every 10 s (uploaded as soak.csv) and fails
+# on memory that keeps growing after warm-up, a queue without bound, or any
+# chat or marker lost or delivered twice. The 3 minute version runs on every
+# pull request in netsim.yml.
+name: soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Soak length in seconds
+        default: "1500"
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e ".[dev]"
+      - name: Soak for ${{ inputs.seconds || '1500' }} s
+        run: |
+          sudo -E env "PATH=$PATH" NETSIM_SOAK_S="${{ inputs.seconds || '1500' }}" NETSIM_SOAK_CSV="$PWD/soak.csv" \
+            python -m pytest tests/netsim/test_load.py -k soak -v -s -p no:cacheprovider 2>&1 | tee netsim.log
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: Measured numbers
+        if: always()
+        run: grep '^MEASURE' netsim.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-samples
+          path: soak.csv
+          if-no-files-found: ignore

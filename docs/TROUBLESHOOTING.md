@@ -45,8 +45,13 @@ gateway gives its TAK clients, and `op-tak-gateway send --to
   `forgot gateway off1...: not heard from for ... s`. It comes back with
   its next hello once a link exists. For a site that should keep getting
   queued traffic while it is dark, list it in `mesh.gateways`.
-- **Clock.** Hellos expire after 2 minutes. A gateway whose clock is more
-  than that behind or ahead may discard them.
+- **Clock.** The SDK refuses signed control messages from a peer whose
+  clock is too far from its own, so two gateways with clocks minutes apart
+  never form a session. Each side then logs
+  `the SDK refused traffic from off1...: STALE_CONTROL_FRAME` and counts it
+  under `mesh.security_warnings` in `/status`. Set both clocks (NTP, or GPS
+  time on a box with no network time) and restart nothing: they connect on
+  the next attempt. See the README for the skew that was measured to work.
 
 ## Phones on the same Wi-Fi see nothing
 
@@ -154,6 +159,21 @@ Use All Chat Rooms, connect the gateway to a TAK Server, or set
 - The server accepts the connection and closes it: the certificate is not
   trusted by the server, or the user is not in a group; check the server's
   logs.
+- `Missing Authority Key Identifier` (or another `CERTIFICATE_VERIFY_FAILED`
+  that names an X.509 extension) on Python 3.13 or later: Python 3.13
+  checks certificates strictly by default, and certificates made by some
+  older TAK scripts lack that extension. The prebuilt binaries use Python
+  3.12 and are not affected. With the wheel, run it on Python 3.11 or 3.12,
+  or reissue the certificates with a current `makeCert.sh` or openssl.
+
+## A client is disconnected with "has not read"
+
+The gateway logs `tcp client ... has not read for 300 s, closing` when a
+client keeps its connection open but stops reading what the gateway sends
+(a frozen app, or a phone that lost its radio without closing the
+socket). Without this, that client would hold a slot and up to 1 MB of
+buffered events for good. The limit is the endpoint's `idle_timeout`.
+`/status` counts these under `closed_not_reading`.
 
 ## The gateway does not start
 

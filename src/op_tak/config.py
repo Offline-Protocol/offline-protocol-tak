@@ -134,6 +134,9 @@ class MeshSection:
     #: Forget a learned gateway not heard from for this long (0 = never).
     #: Gateways listed in ``gateways`` never expire.
     gateway_expiry: float = 1800.0
+    #: Longest pause between the SDK's retries of a message that was sent
+    #: but not acknowledged (the SDK's own default is 300 s).
+    retry_max_delay: float = 30.0
     #: Send positions without acknowledgement over a live direct link.
     prefer_ephemeral: bool = True
     initial_ttl: int = 5
@@ -235,6 +238,9 @@ class LocalSection:
     )
     #: Most events kept for the replay; the oldest goes first.
     replay_max_events: int = 1000
+    #: Keep the replay cache in state_dir (sealed with the store key), so a
+    #: client that connects after a restart is still shown recent SA.
+    replay_persist: bool = True
 
 
 @dataclass
@@ -283,7 +289,7 @@ class Config:
 
 
 _DURATIONS = {
-    "MeshSection": {"gateway_expiry"},
+    "MeshSection": {"gateway_expiry", "retry_max_delay"},
     "TcpSection": {"idle_timeout"},
     "TlsListenSection": {"idle_timeout"},
     "ServerSection": {"reconnect_min", "reconnect_max"},
@@ -491,6 +497,8 @@ def validate(cfg: Config) -> None:
         raise ConfigError("mesh.queue_limit: must be at least 1")
     if 0 < cfg.mesh.gateway_expiry < 120:
         raise ConfigError("mesh.gateway_expiry: use 0 (never) or at least 2m")
+    if not (1 <= cfg.mesh.retry_max_delay <= 3600):
+        raise ConfigError("mesh.retry_max_delay: must be between 1s and 1h")
     if cfg.local.replay_max_events < 0:
         raise ConfigError("local.replay_max_events: must not be negative")
     if cfg.multicast.enabled:
