@@ -142,7 +142,7 @@ back, everything queued arrived 13 to 18 s after a 30 s outage ended, and
 ceiling). TCP's own retransmission backoff and the SDK's reconnect ladder
 (up to 30 s) and retry backoff all grow during the outage, so recovery
 waits for whichever fires next. With the retry ceiling lowered to 30 s
-(0.1.2) it is 14 to 17 s and 23 to 35 s. A way for the application to say "probe this peer now" (or a
+(0.1.2) it is 14 to 17 s and 23 to 39 s (four runs). A way for the application to say "probe this peer now" (or a
 reconnect that fires as soon as any packet from the peer is seen) would
 bound this.
 

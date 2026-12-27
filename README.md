@@ -207,17 +207,18 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   Each event is sent once per other gateway, so traffic grows with the
   number of gateways.
 - **Latency.** Measured in CI (workflow `netsim`, real gateway processes
-  over a link impaired with tc netem, three runs of 0.1.2; the 95th
-  percentile of chat and marker delivery): clean 0.02 to 0.27 s, 5 % loss
-  0.02 to 0.06 s, 20 % loss 0.34 to 0.89 s, 300 ms delay with jitter 0.46
-  to 0.48 s, reordering 0.06 to 0.21 s. At 50 % loss each way everything
-  still arrived, but the 95th percentile was 143 to 269 s and the slowest
-  message took 176 to 280 s, and in one run of three the newest position
-  (2 minutes to live) expired on the way. After the link between two
-  gateways goes dark, everything queued arrived 14 to 17 s after a 30 s
-  outage ended and 23 to 35 s after a 90 s outage ended. With 50 TAK
+  over a link impaired with tc netem, four runs of the 0.1.2 code; the
+  95th percentile of chat and marker delivery): clean 0.02 to 0.27 s, 5 %
+  loss 0.02 to 0.28 s, 20 % loss 0.34 to 0.89 s, 300 ms delay with jitter
+  0.46 to 0.52 s, reordering 0.06 to 0.21 s, 20 % duplication 0.02 to
+  0.32 s. At 50 % loss each way everything still arrived, but the 95th
+  percentile was 143 to 461 s and the slowest message took 3 to 8 minutes,
+  and in one run of four the newest position (2 minutes to live) expired
+  on the way. After the link between two gateways goes dark, everything
+  queued, the newest position included, arrived 14 to 17 s after a 30 s
+  outage ended and 23 to 39 s after a 90 s outage ended. With 50 TAK
   clients on one gateway the 95th percentile was 0.07 to 0.89 s; a chat
-  sent into a flood of 20,000 positions crossed in 2.2 to 4.5 s. None of
+  sent into a flood of 20,000 positions crossed in 1.9 to 4.5 s. None of
   this has been measured over radios. Over Bluetooth hops, expect several seconds per hop.
   Positions are rate limited on purpose, so a moving user updates at most
   every `min_interval` on the far side.
@@ -434,7 +435,7 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
   reading (the normal ones get every event, 95th percentile under 10 s
   asserted, 0.07 to 0.89 s measured; the deaf ones are disconnected); a flood of 20,000 positions for
   2,000 units plus 20,000 multicast datagrams (queue stays at its limit,
-  memory grows 61 to 73 MB, a chat sent in the middle crosses in 2.2 to
+  memory grows 61 to 73 MB, a chat sent in the middle crosses in 1.9 to
   4.5 s); oversized events; a storm of 300 connections (the excess refused,
   a new client still served); and a 3 minute soak.
 - [`soak`, on demand and weekly] The soak for 25 minutes: positions,
