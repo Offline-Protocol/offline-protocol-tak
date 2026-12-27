@@ -244,3 +244,29 @@ def test_counters_after_the_run():
         assert s["mesh"]["stats"]["received"] >= 1
         assert s["mesh"]["stats"]["received_unencrypted"] == 0
     assert any(g["direct"] for g in a["mesh"]["gateways"])
+
+
+def test_the_uplink_comes_back_after_the_tak_server_restarts():
+    """taky is stopped for 15 s and started again (the same address, a new
+    process): gateway B notices, reconnects with TLS, and a taky user's
+    chat sent afterwards still reaches side A. Runs last: it drops every
+    other connection to taky."""
+    before = status("tools-b", GW_B)["server"]["connects"]
+    dc("stop", "-t", "2", "taky")
+    deadline = time.monotonic() + 90
+    while status("tools-b", GW_B)["server"]["state"] == "connected":
+        assert time.monotonic() < deadline, "gateway B never noticed taky had stopped"
+        time.sleep(1)
+    time.sleep(15)
+    dc("start", "taky")
+    deadline = time.monotonic() + 180
+    while True:
+        srv = status("tools-b", GW_B)["server"]
+        if srv["state"] == "connected" and srv["connects"] > before:
+            break
+        assert time.monotonic() < deadline, f"gateway B did not reconnect to taky: {srv}"
+        time.sleep(1)
+    uid = "GeoChat.IOP-SRV-USER.All Chat Rooms.after-restart"
+    tool("tools-b", "send.py", "tls://taky:8089", "geochat-all.xml", "--uid", uid, *TLS,
+         "--sa-first", "IOP-SRV-USER", "--linger", "2")
+    wait_for("a-tcp", uid)
