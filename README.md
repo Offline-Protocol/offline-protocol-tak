@@ -196,6 +196,14 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
 
 ## Limits
 
+- **Storage speed.** The SDK flushes its state to `state_dir` durably, on
+  the thread that also moves every message, so slow storage holds up
+  traffic in both directions while a flush waits. Measured with the
+  Offline Protocol MAVLink bridge on CI runners: single SDK calls of up to
+  about 1 s on the runner's disk, none with the state on tmpfs. Put
+  `state_dir` on an SSD, eMMC or a high-endurance SD card, not a slow SD
+  card, USB stick or network file system (and not tmpfs: it holds the
+  gateway's identity).
 - **Bandwidth.** A Bluetooth LE hop carries a few kilobytes per second at
   best, shared by everything on that hop. On the mesh, an ATAK position
   report is about 340 bytes and a GeoChat about 350 bytes before the SDK's
