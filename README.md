@@ -82,9 +82,9 @@ private for now.
 
 ```bash
 # 1. Download the wheel from the release and install it
-gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p '*.whl'
+gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'
 python3 -m venv ~/op-tak && . ~/op-tak/bin/activate
-pip install offline_protocol_tak-0.1.1-py3-none-any.whl
+pip install offline_protocol_tak-0.1.2-py3-none-any.whl
 
 # 2. Check the install: two gateways in one process pass a position and a chat
 op-tak-gateway selftest
@@ -133,8 +133,8 @@ recipes in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
 | Option | When to use it | How |
 |--------|----------------|-----|
-| Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | `gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
-| Python wheel | Any Linux or macOS host with Python 3.11+ | `gh release download v0.1.1 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.1-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
+| Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
+| Python wheel | Any Linux or macOS host with Python 3.11+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
 | Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` so multicast reaches the phones' Wi-Fi |
 | From source | Development | `pip install -e '.[dev]'` |
 
@@ -184,6 +184,7 @@ One TOML file, every option optional. The ones you are most likely to set:
 | `mesh.gateways` | `[]` | `off1...` addresses of gateways that are not in range (never expire) |
 | `mesh.allowed_gateways` | `[]` | The only gateways accepted. Empty means any gateway that greets this one; `run` and `check-config` warn about that |
 | `mesh.gateway_expiry` | `30m` | Forget a learned gateway that has been silent this long |
+| `mesh.retry_max_delay` | `30s` | Longest pause between retries of an unacknowledged message. Raise it on slow multi-hop radio paths |
 | `multicast.interface` | system default | IPv4 address of the interface the phones are on |
 | `tcp.listen` | `0.0.0.0:8087` | Streaming endpoint for TAK clients |
 | `server.enabled` | `false` | Uplink to a TAK Server (TLS, client certificate or PKCS#12) |
@@ -205,13 +206,21 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   (see [examples/configs/field-kit.toml](examples/configs/field-kit.toml)).
   Each event is sent once per other gateway, so traffic grows with the
   number of gateways.
-- **Latency.** On a LAN or a fast IP link an event normally crosses in
-  well under a second; in CI on loopback, events queued while the far
-  gateway was down reached it about a tenth of a second after it came
-  back. No test asserts a latency figure, and none has been measured over
-  radios. Over Bluetooth hops, expect several seconds per hop. Positions
-  are rate limited on purpose, so a moving user updates at most every
-  `min_interval` on the far side.
+- **Latency.** Measured in CI (workflow `netsim`, real gateway processes
+  over a link impaired with tc netem, three runs of 0.1.2; the 95th
+  percentile of chat and marker delivery): clean 0.02 to 0.27 s, 5 % loss
+  0.02 to 0.06 s, 20 % loss 0.34 to 0.89 s, 300 ms delay with jitter 0.46
+  to 0.48 s, reordering 0.06 to 0.21 s. At 50 % loss each way everything
+  still arrived, but the 95th percentile was 143 to 269 s and the slowest
+  message took 176 to 280 s, and in one run of three the newest position
+  (2 minutes to live) expired on the way. After the link between two
+  gateways goes dark, everything queued arrived 14 to 17 s after a 30 s
+  outage ended and 23 to 35 s after a 90 s outage ended. With 50 TAK
+  clients on one gateway the 95th percentile was 0.07 to 0.89 s; a chat
+  sent into a flood of 20,000 positions crossed in 2.2 to 4.5 s. None of
+  this has been measured over radios. Over Bluetooth hops, expect several seconds per hop.
+  Positions are rate limited on purpose, so a moving user updates at most
+  every `min_interval` on the far side.
 - **Store and forward.** When no path exists, the SDK holds reliable events
   until they go stale or reach the rule's `max_age` (2 minutes for
   positions, 24 hours for chat by default), then drops them. Positions that
@@ -221,7 +230,12 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   dropped and stops being queued for until it says hello again; list a
   site in `mesh.gateways` to keep queueing for it through longer outages.
   The SDK queue is bounded (200 messages per gateway, 2000 in all, oldest
-  dropped first).
+  dropped first). If the SDK gives up on a chat, marker, route, drawing or
+  emergency before it has gone stale (for example after its retries over
+  a very lossy link), the gateway sends it again, up to four times. A
+  message that went out and was not acknowledged is retried with backoff
+  up to every `mesh.retry_max_delay` (30 s; the SDK's own default is 5
+  minutes).
 - **Clients that connect later.** A TAK client that connects to the TCP or
   TLS endpoint gets the newest unexpired position, marker, route, drawing
   and emergency per uid at once (`local.replay_types`). GeoChat is not
@@ -247,7 +261,14 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   connections. Keep the endpoint on a network you trust, or use the TLS
   endpoint with client certificates.
 - **Clocks.** Stale handling uses each gateway's clock. Keep gateways on
-  GPS or NTP time; a clock minutes off will drop or keep the wrong events.
+  GPS or NTP time: a position whose stale time has passed by the receiving
+  gateway's clock is dropped there, so a gateway a few minutes ahead drops
+  fresh positions. Gateways still connect and pass chat with clocks hours
+  apart (CI: 90 s, 10 minutes and 2 hours either way; measured to connect
+  at 1 hour but not at 24 hours apart). Each gateway shows the others'
+  clock offsets on `/status` (`clock_offset_s`) and logs a warning past a
+  minute. Days apart (more than 48 hours ahead or 30 days behind), the SDK
+  refuses the other side and the gateway logs `STALE_CONTROL_FRAME`.
 - **Not included.** An ATAK plugin, TAK Server federation, data package
   transfer, and an Android companion app. See
   [docs/INTEGRATION.md](docs/INTEGRATION.md#what-comes-next).
@@ -302,8 +323,9 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
 ## What is tested
 
 Every item below runs in GitHub Actions on every push and pull request
-(workflow `ci`, jobs named in brackets), and on every release build
-(workflows `build` and `release`).
+(workflows `ci` and `netsim`, jobs named in brackets), on every release
+build (workflows `build` and `release`), or where marked, in the long
+workflows `soak` and `fuzz-long` (on demand and weekly).
 
 - [`unit`] On Python 3.11, 3.12 and 3.13: CoT XML parsing and writing
   (including refused entity expansion), refusal of impossible input in
@@ -329,7 +351,22 @@ Every item below runs in GitHub Actions on every push and pull request
   positions, per-rule and global rate limits, queue limit), the mesh
   envelope (including a zip-bomb refusal), configuration validation of every
   example file, the local hub, TakControl negotiation, and the status
-  endpoint.
+  endpoint. Fuzz and property tests (Hypothesis and seeded mutation,
+  thousands of cases each) on the CoT XML parser, the TAK protobuf
+  decoder, mesh (UDP) and stream (TCP) framing, the stream splitter cut at
+  random points, the mesh envelope and hello decoders, and the TCP, TLS,
+  multicast, mesh and status endpoints; 3000 random configurations must
+  load or be refused with a clear error. Clock handling: hellos that
+  outlive hours of skew, only the newest hello queued per peer, per-peer
+  clock offsets and the warning. A gateway expired for silence not coming
+  back from another gateway's hello. A chat the SDK gave up on being sent
+  again, and not when expired or stale; the SDK retry ceiling set from
+  `mesh.retry_max_delay`. The TAK Server uplink against a
+  server with a certificate from an untrusted CA, a server that does not
+  speak TLS, one that rejects the gateway's client certificate, one that
+  closes every connection, one that accepts and says nothing, and one that
+  drops or restarts (it backs off, says why in `last_error`, and comes
+  back).
 - [`e2e-sdk`] Real gateways with the real Offline Protocol engine (SDK
   0.36.0, MLS encryption required, sealed file stores), joined by the SDK's
   peer-stream transport on loopback: every test vector crosses with its
@@ -364,8 +401,49 @@ Every item below runs in GitHub Actions on every push and pull request
   client; that stale events, unknown types and pings stay on side A; that a
   taky user's chat and position reach side A through the uplink; that a
   PyTAK client that connects to gateway B after the events crossed is
-  shown the marker, route and drawing but not the chat; and that every
-  mesh message was MLS-encrypted.
+  shown the marker, route and drawing but not the chat; that every mesh
+  message was MLS-encrypted; and that when taky is stopped and started
+  again, gateway B reconnects and a taky user's chat still reaches side
+  A. [`interop (impaired)`] runs all of it again with 20 % packet loss and
+  200 ms delay with jitter (tc netem) on the mesh link.
+- [`netsim`, all jobs] Real gateway processes in Linux network
+  namespaces, with their TAK clients on separate namespaces and the
+  gateways joined only by mesh links (`tests/netsim/netlab.py`).
+  [`impairment`] With tc netem on the mesh link from before the gateways
+  start (clean, 5, 20 and 50 % loss, 300 ms delay with 100 ms jitter, 25 %
+  reordering, 20 % duplication): every chat and marker sent each way
+  arrives exactly once, positions never go backwards on the far side and
+  the newest arrives (at 50 % loss it may expire first, and that is
+  measured), no client gets malformed XML, memory stays under 300 MB, and
+  no traceback is logged. [`faults`] A 30 s and a 90 s outage of the mesh
+  link while both sides send: everything reliable arrives once afterwards,
+  and the newest position. SIGKILL of the receiving gateway mid-traffic,
+  then of the sending gateway while it holds queued chat, then a crash loop
+  of five kills: nothing lost, nothing twice, addresses kept. Clock skew on
+  one gateway (libfaketime) of 90 s, 10 minutes and 2 hours either way:
+  the gateways connect, chat crosses both ways, and past a minute each
+  reports the other's offset and logs it; 3 days ahead: the SDK's refusal
+  is reported as `STALE_CONTROL_FRAME`; a wall clock that steps back 5
+  minutes and then forward 2 hours mid-traffic loses nothing. Three
+  gateways in a line on two separate segments (the outer two learn each
+  other from the middle one and the SDK relays; a killed one is forgotten
+  after `gateway_expiry` and learned again when it returns) and four on
+  one segment (each event reaches every other site once). Multicast on and
+  off, and replay of recent SA to clients that connect after a restart.
+  [`load`] 50 clients on one gateway, 5 reading very slowly and 5 never
+  reading (the normal ones get every event, 95th percentile under 10 s
+  asserted, 0.07 to 0.89 s measured; the deaf ones are disconnected); a flood of 20,000 positions for
+  2,000 units plus 20,000 multicast datagrams (queue stays at its limit,
+  memory grows 61 to 73 MB, a chat sent in the middle crosses in 2.2 to
+  4.5 s); oversized events; a storm of 300 connections (the excess refused,
+  a new client still served); and a 3 minute soak.
+- [`soak`, on demand and weekly] The soak for 25 minutes: positions,
+  chat and markers both ways over a link with 2 % loss and 20 ms delay,
+  memory and every queue sampled every 10 s (uploaded as `soak.csv`),
+  failing on memory that keeps growing after warm-up, a queue without
+  bound, or any chat or marker lost or delivered twice.
+- [`fuzz-long`, on demand and weekly] The fuzz tests at 20 times the
+  pull request case count on fresh random seeds, on Python 3.11 and 3.13.
 - [`build`] The wheel installs in a clean environment, passes
   `op-tak-gateway selftest`, and runs the README quickstart
   (`packaging/quickstart-check.sh`: configs written with
@@ -379,6 +457,12 @@ Every item below runs in GitHub Actions on every push and pull request
   its configuration but not the store key file, answers `/health`, logs
   the `allowed_gateways` warning, and keeps its mesh address across a
   restart.
+- [`release`, job `verify`] After each release is published, it is
+  downloaded with `gh` on x86_64 and arm64 Linux, checked against
+  `SHA256SUMS`, and the README quickstart is followed from it with the
+  wheel in a fresh venv and with the binary
+  (`packaging/release-quickstart.sh`). The same script was run by hand on
+  macOS (Apple Silicon) against the release.
 
 ## Not yet tested
 
@@ -393,15 +477,19 @@ Every item below runs in GitHub Actions on every push and pull request
   protobuf input on multicast, and XML output).
 - PKCS#12 bundles issued by the official TAK Server (CI uses bundles made
   with the `cryptography` library).
-- Long runs (days), many gateways (more than three), many clients, and
-  loss or reordering on the link between gateways.
-- Outages longer than `mesh.gateway_expiry` end to end (the expiry and
-  keepalive logic is unit tested with a fake clock), and the SDK queue
-  bounds (200 per gateway, 2000 in all) being reached.
-- Latency and throughput figures. No test asserts how fast an event
-  crosses.
-- The TCP endpoint under many idle or hostile connections (see
-  [Limits](#limits)).
+- Runs longer than the 25 minute soak, more than four gateways, and more
+  than 50 clients on one gateway.
+- Outages longer than 90 s between gateways, and longer than
+  `mesh.gateway_expiry` end to end (expiry is tested with a 2 minute
+  `gateway_expiry` and a killed gateway; keepalives with a fake clock),
+  and the SDK queue bounds (200 per gateway, 2000 in all) being reached.
+- Throughput limits. Latency is measured (see [Limits](#limits)), and only
+  the 50 client test asserts a figure (95th percentile under 10 s).
+- Link impairment on a real radio, or asymmetric loss (netem impairs both
+  directions equally).
+- A TAK Server that presents the wrong certificate, refuses TLS or closes
+  connections is tested against Python's TLS server, not taky or the
+  official TAK Server; with taky, only a restart is tested.
 - The systemd unit with the wheel installed in a virtualenv (CI installs
   the standalone binary), and on distributions other than Ubuntu 22.04.
 - macOS and Windows hosts. The gateway was run on macOS (Apple Silicon) by

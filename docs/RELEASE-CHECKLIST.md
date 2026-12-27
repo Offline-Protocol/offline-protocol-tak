@@ -10,8 +10,10 @@ every item in "Before public distribution" is done.
 
 ## Every release (private)
 
-1. All changes merged to `main` through pull requests, with the `ci`
-   workflow green on `main` at the commit to be tagged.
+1. All changes merged to `main` through pull requests, with the `ci` and
+   `netsim` workflows green on `main` at the commit to be tagged. Run
+   `soak` and `fuzz-long` (workflow_dispatch) on that commit if they have
+   not run since the last code change.
 2. `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` section. The release
    workflow uses that section as the release notes and fails without it.
 3. `pyproject.toml` and `src/op_tak/__init__.py` carry the same version.
@@ -20,13 +22,16 @@ every item in "Before public distribution" is done.
 6. The `release` workflow builds the wheel, the sdist and both Linux
    binaries, runs the selftest and the quickstart on each, writes
    `SHA256SUMS`, and creates the GitHub Release.
-7. Download one binary from the release, check it against `SHA256SUMS`,
-   and run `op-tak-gateway selftest`.
+7. The release workflow's `verify` job downloads the published release on
+   x86_64 and arm64 Linux, checks `SHA256SUMS`, and follows the README
+   quickstart with the wheel and the binary
+   (`packaging/release-quickstart.sh`). Run the same script on a Mac:
+   `packaging/release-quickstart.sh vX.Y.Z`.
 8. Keep the repository private.
 
 ## Before public distribution
 
-None of these are done for 0.1.0 or 0.1.1.
+None of these are done for 0.1.0, 0.1.1 or 0.1.2.
 
 - [ ] **Founder approval** for making the repository public and for each
       distribution channel.

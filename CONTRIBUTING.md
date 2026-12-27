@@ -34,6 +34,25 @@ tests/interop/run.sh down
 `run.sh up` generates throwaway certificates in `tests/interop/work`
 (ignored by git), builds the images and starts two isolated TAK sites, a
 taky server and two gateways.
+`tests/interop/run.sh impair "loss 20% delay 200ms 50ms"` puts tc netem
+on the mesh link after `up`; raise `IOP_WAIT` (seconds per check) to match.
+
+The network simulation needs Linux and root (it builds network namespaces
+and runs real gateway processes in them). libfaketime is needed for the
+clock tests:
+
+```bash
+sudo apt-get install faketime
+sudo -E env "PATH=$PATH" NETSIM_PROFILE=loss20 pytest tests/netsim/test_impairment.py -v -s
+sudo -E env "PATH=$PATH" NETSIM_FAKETIME_LIB=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 \
+  pytest tests/netsim/test_faults.py -v -s
+sudo -E env "PATH=$PATH" NETSIM_SOAK_S=1500 pytest tests/netsim/test_load.py -k soak -v -s
+```
+
+Fuzz tests take `FUZZ_SCALE` (a multiple of the case count), `FUZZ_SEED`,
+and `FUZZ_RANDOM=1` for fresh random cases. A Hypothesis failure prints
+the falsifying input; a mutation test failure replays with the same
+`FUZZ_SEED` and `FUZZ_SCALE`.
 
 ## Rules for changes
 
@@ -58,8 +77,9 @@ taky server and two gateways.
 ## Pull requests
 
 Branch from `main`, keep the change focused, and open a pull request.
-CI (`ci` workflow: lint, unit on 3.11 to 3.13, e2e-sdk, interop, build)
-must pass on a branch that is up to date with `main` before it is merged.
+CI (`ci` workflow: lint, unit on 3.11 to 3.13, e2e-sdk, interop clean and
+impaired, build; and the `netsim` workflow) must pass on a branch that is
+up to date with `main` before it is merged.
 
 ## License
 

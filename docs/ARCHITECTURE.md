@@ -177,8 +177,9 @@ device reaches them anyway.
   have to wait in store and forward). A hint gets hellos only, never
   events, until it answers and so proves it is a gateway. At most 16
   addresses are taken from one hello and at most 16 unanswered hints are
-  kept; a hint that has not answered in 10 minutes is dropped, and a hint
-  never pushes a gateway that answered out of the peer set. When a gateway
+  kept; a hint that has not answered in 10 minutes (or `mesh.gateway_expiry`
+  if shorter) is dropped, and a hint never pushes a gateway that answered
+  out of the peer set. When a gateway
   proves itself, the others are told, so gateways that are never in range
   of each other learn of each other through a gateway in the middle.
 - **Forgetting.** A learned gateway not heard from for
@@ -186,8 +187,20 @@ device reaches them anyway.
   gets events. To tell a quiet gateway from a gone one, the gateway greets
   each learned gateway it has not heard from in a quarter of that time
   (at least once a minute), and the answer keeps it. A dropped gateway is
-  learned again from its next hello. Events already queued for it stay
-  in the SDK's queue until they expire.
+  learned again from its own next hello; for `mesh.gateway_expiry` after it
+  is dropped, another gateway naming it in a hello does not bring it back
+  as a hint (without this, a dead gateway in the middle of a line was
+  re-learned from its neighbour's hello the moment it expired). Events
+  already queued for it stay in the SDK's queue until they expire.
+- **Hello lifetime and clocks.** A hello stops being worth delivering 24
+  hours after it was made, and only the newest hello to each gateway waits
+  in the SDK's queue (sending one cancels the one before). The SDK drops a
+  message whose expiry has passed by the receiver's clock, with no
+  allowance for skew, so a short hello lifetime made gateways whose clocks
+  differ by more than it hear each other one way only. Each hello also
+  carries the sender's clock (`ts`); the receiver keeps the last five
+  offsets per gateway and takes the largest (transit only makes an offset
+  smaller), shows it as `clock_offset_s`, and warns past a minute.
 - **Static.** `mesh.gateways` lists addresses to forward to regardless,
   for gateways that no other gateway will name. Listed gateways never
   expire, so for a site that may be dark for hours, list it here to keep
@@ -240,16 +253,16 @@ has worked numbers.
 
 | What fails | What happens |
 |------------|--------------|
-| The link between gateways | The SDK holds reliable events (chat, markers, emergencies) and delivers them when a path returns, unless they have gone stale or passed `max_age`. Positions in the queue are replaced by newer ones: the queued older one is withdrawn (`superseded_cancelled`), so after a gap the far side gets the current picture, not a replay. CI tests this: with the far gateway stopped, a chat and two positions are queued, and after it restarts it gets the chat and only the newer position |
+| The link between gateways | The SDK holds reliable events (chat, markers, emergencies) and delivers them when a path returns, unless they have gone stale or passed `max_age`. If the SDK gives up on one anyway (`message_failed`, for example after its retries over a very lossy link), the gateway sends it again with store and forward after 10, 20, 30 and 40 s while it is still fresh and the peer still known (`resent_after_failure`); positions are not resent this way, the next one replaces them. Positions sent without store and forward over a link that then turns out to be dead are sent again, stored, when the SDK declares the link down (`resent_after_link_loss`). Positions in the queue are replaced by newer ones: the queued older one is withdrawn (`superseded_cancelled`), so after a gap the far side gets the current picture, not a replay. CI tests this: with the far gateway stopped, a chat and two positions are queued, and after it restarts it gets the chat and only the newer position |
 | A gateway restarts | Its identity, the SDK's pending queue and the replay cache for late-joining clients survive in `state_dir`, sealed with the store key; CI tests that a chat queued before the sending gateway restarts is still delivered, and that a client connecting after a restart (SIGTERM or SIGKILL) is shown recent SA. A SIGKILL loses up to the last 5 seconds of the replay cache. The duplicate memory does not survive, so the first replay from a TAK Server after a restart may send events again; receivers drop them if they still remember them |
 | A gateway stays silent past `mesh.gateway_expiry` | It is dropped from the peer set (unless listed in `mesh.gateways`) and new events stop being queued for it. It is learned again from its next hello |
 | A TAK client disconnects | It is removed. Its events already admitted keep going |
 | A TAK client stops reading but keeps the connection | Once its 1 MiB buffer is full and it has read nothing for `idle_timeout`, it is disconnected (`closed_not_reading`) and its slot is freed |
 | A slow TAK client | Writes to it are buffered up to 1 MiB, then the gateway drops events for that client (`tx_dropped`) rather than block the others |
-| The TAK Server goes away | The link reconnects with backoff (`reconnect_min` to `reconnect_max`). Events for the server are not queued while it is down; the server's own clients catch up from the server |
+| The TAK Server goes away | The link reconnects with backoff (`reconnect_min` to `reconnect_max`). A connection that ends within 10 s counts as a failed attempt, so a server that refuses the client certificate or closes every connection is backed off from instead of being redialled every `reconnect_min`, and `server.last_error` says why it ended. Events for the server are not queued while it is down; the server's own clients catch up from the server |
 | One mesh carrier does not start (no Bluetooth adapter, relay down) | Logged, shown in `/status` under `mesh.carriers`, and the others run. If none start, the gateway exits with an error |
 | Malformed or hostile input | XML is parsed with `defusedxml` (no entity expansion, no external entities). Impossible coordinates, non-finite numbers, out-of-range times and nesting deeper than 32 levels are refused at parse time, for XML and protobuf alike. A stream message over 512 KiB closes that connection, and events over `max_event_bytes` are never forwarded. Compressed mesh payloads are refused if they inflate past 256 KiB. Unknown envelope versions are refused. An unexpected error while handling one event is logged and counted (`rx_errors`), and the connection stays open |
-| Clock skew | Events are judged stale by the receiving gateway's clock. A gateway minutes behind will drop fresh events as stale; keep clocks on GPS or NTP. Past the SDK's freshness window the two gateways do not connect at all, and both log `STALE_CONTROL_FRAME` and count it under `mesh.security_warnings`. Gateway expiry and keepalives use the monotonic clock, so a wall-clock step (an NTP or GPS fix on a box with no clock battery) does not drop or keep gateways wrongly |
+| Clock skew | Events are judged stale by the receiving gateway's clock. A gateway minutes ahead will drop fresh positions as stale; keep clocks on GPS or NTP. Each gateway reports the others' offsets (`clock_offset_s`) and warns past a minute. Gateways hours apart still connect and pass chat (CI: 10 minutes and 2 hours either way). Past the SDK's window for signed control frames (48 hours ahead, 30 days behind) the two do not connect at all, and the refusing side logs `STALE_CONTROL_FRAME` and counts it under `mesh.security_warnings` (CI: 3 days ahead). Gateway expiry and keepalives use the monotonic clock, so a wall-clock step (an NTP or GPS fix on a box with no clock battery) does not drop or keep gateways wrongly |
 
 ## The wire format between gateways
 
@@ -261,7 +274,8 @@ Content is UTF-8 text, as the SDK carries text:
   - flags `2`: zlib-compressed with the preset dictionary `ZDICT_V1`
     (`src/op_tak/envelope.py`)
 - `OPTAKC1 ` + JSON hello: `{"t": "hello", "gw": uid, "cs": callsign,
-  "v": version, "known": [addresses], "reply": bool}`
+  "v": version, "known": [addresses], "reply": bool, "ts": ms}` (`ts`, the
+  sender's clock, since 0.1.2; older gateways ignore it)
 
 Any other flag value or prefix is refused. A future format will use a new
 prefix or flag, so 0.1 gateways ignore what they do not understand rather
