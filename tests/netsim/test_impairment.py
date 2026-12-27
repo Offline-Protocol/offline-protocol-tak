@@ -5,7 +5,8 @@ finding each other happens over the bad link too.
 
 For each profile: every chat and marker sent on either side arrives on the
 other exactly once; a moving unit's position never goes backwards in time
-on the far side and its newest position arrives; both gateways stay up,
+on the far side and its newest position arrives (at 50 % loss it may
+expire in transit first, so there it is measured); both gateways stay up,
 log no traceback, and stay under a memory bound.
 
 ``NETSIM_PROFILE`` picks one profile (CI runs each as its own job).
@@ -37,6 +38,8 @@ PROFILES = {
     "reorder": ("delay 40ms reorder 25% 50%", 90),
     "duplicate": ("duplicate 20%", 90),
 }
+#: Profiles where a position may expire before it gets through.
+POSITIONS_MAY_EXPIRE = {"loss50"}
 SELECTED = [p for p in os.environ.get("NETSIM_PROFILE", ",".join(PROFILES)).split(",") if p]
 RSS_LIMIT_MB = 300
 
@@ -88,7 +91,16 @@ async def test_delivery_over_an_impaired_link(make_lab, profile):
     took_b = await b.wait_all(a_to_b, budget)
     took_a = await a.wait_all(b_to_a, budget)
     newest = mover_times[-1]
-    await b.wait_for(lambda e: e.uid == "MOVER" and abs(e.time - newest) < 0.01, budget, "newest MOVER position")
+    if profile in POSITIONS_MAY_EXPIRE:
+        # The newest position has 2 minutes to live (the positions rule's
+        # max_age). At 50 % loss each way the SDK gets about six attempts in
+        # that time, each through a quarter of the time, so roughly one run
+        # in five it expires first. Measured, not asserted; that positions
+        # never go backwards is still asserted below.
+        got = any(e.uid == "MOVER" and abs(e.time - newest) < 0.01 for e in b.events)
+        measure(f"{profile}.newest_position_arrived", "yes" if got else "no (expired in transit)")
+    else:
+        await b.wait_for(lambda e: e.uid == "MOVER" and abs(e.time - newest) < 0.01, budget, "newest MOVER position")
     await asyncio.sleep(3)  # let any late duplicate show itself
 
     dups = {u: b.count(u) for u in a_to_b if b.count(u) != 1} | {u: a.count(u) for u in b_to_a if a.count(u) != 1}
