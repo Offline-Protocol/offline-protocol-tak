@@ -129,3 +129,31 @@ def test_tracking_is_bounded():
     for i in range(mesh_mod.MAX_TRACKED_RELIABLE + 500):
         m.send_event(chat(uid=f"GeoChat.A.All Chat Rooms.{i}"), rule)
     assert len(m._reliable) <= mesh_mod.MAX_TRACKED_RELIABLE
+
+
+def test_the_sdk_retry_ceiling_is_set_from_the_config():
+    """The SDK backs off up to 300 s between retries of an unacknowledged
+    message by default. Over a link losing half its packets, two chats were
+    still waiting after 15 minutes (netsim loss50, fourth run). The gateway
+    sets the ceiling to mesh.retry_max_delay (30 s by default)."""
+    calls = []
+    for given, want_ms in ((None, 30_000), ("2m", 120_000), ("300s", 300_000)):
+        cfg = from_dict({"mesh": {} if given is None else {"retry_max_delay": given}})
+        m = SdkMesh(cfg, "op-tak-self", "SELF", lambda *a: None)
+        proto = SimpleNamespace(update_retry_config=calls.append)
+        m._apply_retry_config(proto)
+        rc = calls[-1]
+        assert rc.max_delay_ms == want_ms
+        # The rest stay at the SDK's documented defaults.
+        assert (rc.max_retries, rc.initial_delay_ms, rc.backoff_multiplier) == (10, 1000, 2.0)
+        assert rc.outbox_max_lifetime_ms == rc.pending_message_max_lifetime_ms == 604_800_000
+
+
+def test_a_retry_ceiling_out_of_range_is_refused():
+    import pytest
+
+    from op_tak.config import ConfigError
+
+    for bad in ("0s", "500ms", "2h", "nan"):
+        with pytest.raises(ConfigError):
+            from_dict({"mesh": {"retry_max_delay": bad}})
