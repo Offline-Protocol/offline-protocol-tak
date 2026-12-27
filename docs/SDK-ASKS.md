@@ -105,6 +105,47 @@ its position interval.
   Today the gateway can cancel only the message ids it kept, which it does
   for superseded positions.
 
+## 9. Expiry that allows for clock skew
+
+`SendMessageOptions.expires_at_ms` is judged by the receiver's clock with
+no allowance for skew. A short-lived control message from this gateway
+(its hello lived 2 minutes in 0.1.1) was dropped on arrival by every
+gateway whose clock was more than 2 minutes ahead, without an
+acknowledgement, so the sender kept retrying and the receiver never knew.
+The gateway now gives hellos 24 hours and estimates skew itself from a
+timestamp in the hello. A relative lifetime (`time_to_live_ms`, anchored
+to the receiver's clock on arrival, as the SDK already does for key
+packages with `remaining_lifetime_ms`) would make short-lived messages safe
+across skewed clocks, and a `clock_offset_ms` per peer from the SDK's own
+signed timestamps would save every application from measuring it.
+
+## 10. Retry schedule per message, and why a message failed
+
+The retry schedule (10 s acknowledgement timeout, backoff from 1 s to 300
+s, 10 retries) is global (`update_retry_config`). For a gateway, chat
+should be retried briskly and a position not at all once a newer one
+exists. At 50 % packet loss each way with the default ceiling, two chats
+were still waiting after 15 minutes in one CI run, and in another the SDK
+gave up on 16 of 76 messages (`Max retries exceeded`) although each had
+24 hours to live. The gateway now lowers the ceiling to 30 s for
+everything (`mesh.retry_max_delay`) and sends failed messages again
+itself. A per-message retry policy (or "retry until
+`expires_at_ms`") would remove that layer. `message_failed.reason` is free
+text; a reason code (expired, retries exhausted, peer unknown, queue
+full) would let applications tell them apart without matching strings.
+
+## 11. Recovery after a peer-stream outage
+
+When the TCP link between two gateways went dark (100 % loss) and came
+back, everything queued arrived 13 to 18 s after a 30 s outage ended, and
+62 to 89 s after a 90 s outage ended (netsim, three runs, SDK default retry
+ceiling). TCP's own retransmission backoff and the SDK's reconnect ladder
+(up to 30 s) and retry backoff all grow during the outage, so recovery
+waits for whichever fires next. With the retry ceiling lowered to 30 s
+(0.1.2) it is 14 to 17 s and 23 to 35 s. A way for the application to say "probe this peer now" (or a
+reconnect that fires as soon as any packet from the peer is seen) would
+bound this.
+
 ## Transport findings (0.36.0, Python, Linux and macOS)
 
 - Peer streams over TCP (static `host:port`, optionally pinned to an

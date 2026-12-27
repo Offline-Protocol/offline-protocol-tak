@@ -3,7 +3,7 @@ protobuf and envelope forms) and break it in the ways hostile or broken
 senders do. Seeded, so a failure in CI can be replayed locally with the
 same ``FUZZ_SEED``.
 
-``FUZZ_CASES`` scales every fuzz test (the scheduled long run raises it).
+``FUZZ_SCALE`` scales every fuzz test (the long run in fuzz-long.yml raises it).
 """
 
 from __future__ import annotations

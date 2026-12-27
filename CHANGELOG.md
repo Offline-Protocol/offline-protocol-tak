@@ -4,6 +4,107 @@ All notable changes to this project are listed here. The format follows
 Keep a Changelog, and versions follow semantic versioning (within 0.x, a
 minor version may change configuration options; the changelog says how).
 
+## [0.1.2] - 2026-12-26
+
+Fixes found by fuzzing, by trying odd configurations, and by running real
+gateway processes over impaired links in network namespaces. Configuration
+files written for 0.1.1 keep working, unless they hold one of the values
+that were never usable (see Changed). One option is new,
+`mesh.retry_max_delay`.
+
+### Fixed
+
+- Gateways whose clocks were more than about 2 minutes apart heard each
+  other one way only, and said nothing about it. Hellos expired 2 minutes
+  after they were made, and the SDK drops a message whose expiry has passed
+  by the receiver's clock. A hello now lives 24 hours, and only the newest
+  hello to each gateway waits in the SDK's queue.
+- A gateway that died was never forgotten while another gateway still named
+  it: the neighbour's hello brought it straight back as a hint, kept for 10
+  minutes. A gateway forgotten for silence now comes back only from its own
+  hello, and unanswered hints expire with `mesh.gateway_expiry` when that is
+  shorter than 10 minutes.
+- A chat, marker, route, drawing or emergency the SDK gave up on
+  (`message_failed`, for example after its retries over a very lossy link)
+  was lost. It is now sent again with store and forward after 10, 20, 30
+  and 40 seconds while it has not gone stale.
+- A TAK Server that rejects the gateway's client certificate (under TLS
+  1.3 that happens just after the handshake) or closes every connection was
+  reconnected to every `reconnect_min` seconds forever, with an empty
+  `last_error`. A connection that ends within 10 seconds now counts as a
+  failed attempt, so the backoff grows to `reconnect_max`, and `last_error`
+  says how long it lasted and why it ended.
+- A TAK client that stopped reading kept its slot forever while the
+  gateway waited to write to it; it is now closed after `tcp.idle_timeout`
+  (`closed_not_reading`).
+- Positions sent without store and forward over a link that then turned out
+  to be dead (a TCP link takes the SDK up to about 45 seconds to notice)
+  are sent again, stored, when the link is declared down.
+- The replay of recent SA to clients that connect later now survives a
+  restart (sealed in `state_dir`).
+- Gateway expiry and keepalives use the monotonic clock, so a wall-clock
+  step no longer drops every gateway at once or keeps dead ones.
+- SDK security warnings (for example `STALE_CONTROL_FRAME` when clocks are
+  days apart) are logged once per peer and reason an hour and counted on
+  `/status`; before, they were dropped.
+- Detail text made only of Unicode spaces (such as a no-break space) was
+  dropped, and an element holding one could lose it when moved to a typed
+  protobuf field.
+- From the fuzz run: text directly inside `<detail>` was written back
+  unescaped; protobuf strings with characters XML cannot carry were
+  accepted and written out as malformed XML; a stale time of 0 was accepted
+  in XML but not protobuf; very long uids grew the duplicate caches without
+  limit (uids are now capped at 1024 characters and the caches keep a
+  16-byte digest); events over `forward.max_event_bytes` were kept for the
+  replay; the stream splitter rescanned its whole buffer on every read
+  (quadratic on a client trickling a large event).
+
+### Changed
+
+- `check-config` and `run` refuse configurations that cannot work as
+  written: `nan`, `inf`, zero or negative durations and counts
+  (`tcp.idle_timeout`, `tcp.max_clients`, a rule's `max_age`), duplicate
+  rule names, a multicast group that is not a multicast address, an
+  interface given by name instead of address, and two listeners on one
+  port.
+
+### Added
+
+- `mesh.retry_max_delay` (default 30 s): the longest pause between the
+  SDK's retries of a message that was sent but not acknowledged. The SDK's
+  own ceiling is 5 minutes; over a link losing half its packets, chat sat
+  that long between attempts. Unreachable peers are not affected: their
+  queue waits and is flushed when they come back.
+- Each gateway estimates every other gateway's clock offset from its hellos
+  (`clock_offset_s` per gateway on `/status`) and logs once an hour when it
+  is more than a minute off. Hellos carry the sender's time (`ts`); older
+  gateways ignore it.
+- `/status` shows cache sizes (`caches`) and queue sizes (`mesh.queues`:
+  the SDK's retry queue, pending acknowledgements, custody and relay
+  queues, and the gateway's own `superseding_index`, `hellos_queued`,
+  `reliable_unsettled`, `forgotten_gateways`), and `mesh.stats` gains
+  `resent_after_link_loss`, `resent_after_failure` and `last_failure`.
+
+### Tests
+
+- `netsim` workflow: real gateway processes in Linux network namespaces
+  joined by links impaired with tc netem (5, 20 and 50 % loss, 300 ms delay
+  with jitter, reordering, duplication, outages of 30 and 90 seconds), killed
+  and restarted mid-traffic, on skewed and stepping clocks (libfaketime),
+  three and four gateways, 50 clients on one gateway including slow and
+  deaf ones, floods, connection storms and a short soak.
+- `soak` workflow: the soak for 25 minutes, on demand and weekly.
+- `fuzz-long` workflow: the fuzz tests at 20 times the case count on fresh
+  seeds, on demand and weekly.
+- `interop` now also runs with 20 % loss and 200 ms delay on the mesh link,
+  and restarts taky to check the uplink comes back.
+- Unit tests for the uplink against servers with an untrusted certificate,
+  no TLS, a rejected client certificate, closing or silent servers, and
+  restarts.
+- `release` downloads each published release and follows the README
+  quickstart from it on x86_64 and arm64 Linux
+  (`packaging/release-quickstart.sh`, which also runs on macOS).
+
 ## [0.1.1] - 2026-12-26
 
 Fixes from a review of 0.1.0. Configuration files written for 0.1.0 keep

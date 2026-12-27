@@ -43,15 +43,23 @@ gateway gives its TAK clients, and `op-tak-gateway send --to
 - **It was there and is gone.** A learned gateway silent for
   `mesh.gateway_expiry` (30 minutes) is dropped, with the log line
   `forgot gateway off1...: not heard from for ... s`. It comes back with
-  its next hello once a link exists. For a site that should keep getting
-  queued traffic while it is dark, list it in `mesh.gateways`.
-- **Clock.** The SDK refuses signed control messages from a peer whose
-  clock is too far from its own, so two gateways with clocks minutes apart
-  never form a session. Each side then logs
-  `the SDK refused traffic from off1...: STALE_CONTROL_FRAME` and counts it
-  under `mesh.security_warnings` in `/status`. Set both clocks (NTP, or GPS
-  time on a box with no network time) and restart nothing: they connect on
-  the next attempt. See the README for the skew that was measured to work.
+  its own next hello once a link exists; another gateway naming it does
+  not bring it back (`mesh.queues.forgotten_gateways` counts these). For a
+  site that should keep getting queued traffic while it is dark, list it
+  in `mesh.gateways`.
+- **Clock.** Each gateway estimates the others' clocks from their hellos
+  and shows it as `clock_offset_s` under `mesh.gateways` (positive: the
+  other gateway is ahead). More than a minute off, it logs
+  `gateway off1... has a clock about N s ahead of this one` once an hour.
+  Gateways hours apart still connect and pass chat, but a position whose
+  stale time has passed by the receiving gateway's clock is dropped there.
+  The SDK refuses signed control messages stamped more than 48 hours in
+  its future or 30 days in its past, so two gateways that far apart never
+  form a session; the side that refuses logs
+  `the SDK refused traffic from off1...: STALE_CONTROL_FRAME` and counts
+  it under `mesh.security_warnings`. Set both clocks (NTP, or GPS time on
+  a box with no network time); nothing needs a restart. See the README for
+  the skew that was measured to work.
 
 ## Phones on the same Wi-Fi see nothing
 
@@ -131,6 +139,12 @@ Use All Chat Rooms, connect the gateway to a TAK Server, or set
   [INTEGRATION.md](INTEGRATION.md#size-it-for-the-link)).
 - `mesh.gateways[].direct` false: events go store-and-forward through
   other devices, which is slower.
+- A very lossy link: `mesh.queues.sdk_retry_queue` and
+  `sdk_pending_acks` stay above zero, and `mesh.stats.resent_after_failure`
+  goes up when the SDK gives up on a chat or marker and the gateway sends
+  it again. In CI at 50 % packet loss each way, chat took up to about 5
+  minutes to cross, and a position with 2 minutes to live sometimes
+  expired on the way.
 
 ## Chat arrives twice, or loops
 
@@ -156,9 +170,13 @@ Use All Chat Rooms, connect the gateway to a TAK Server, or set
   `OP_TAK_P12_PASSWORD`, or a bundle using an old cipher. Re-export it:
   `openssl pkcs12 -in old.p12 -out new.p12 -export -legacy` then without
   `-legacy`.
-- The server accepts the connection and closes it: the certificate is not
-  trusted by the server, or the user is not in a group; check the server's
-  logs.
+- `connection ended after 0.1 s: ... If this repeats, the server may be
+  refusing this gateway's client certificate`: the server accepts the TLS
+  connection and closes it at once. Under TLS 1.3 a server checks the
+  client certificate just after the handshake, so a refused certificate
+  looks like this. The certificate is not trusted by the server, or the
+  user is not in a group; check the server's logs. The gateway backs off
+  to `reconnect_max` between attempts while this goes on.
 - `Missing Authority Key Identifier` (or another `CERTIFICATE_VERIFY_FAILED`
   that names an X.509 extension) on Python 3.13 or later: Python 3.13
   checks certificates strictly by default, and certificates made by some
