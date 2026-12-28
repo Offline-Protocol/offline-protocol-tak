@@ -8,6 +8,8 @@ minor version may change configuration options; the changelog says how).
 
 ### Fixed
 
+- Release open listeners, background tasks and SDK stores on partial
+  startup failure, including when the address command fails.
 - Wait for any replay cache write to finish before saving the final snapshot
   on shutdown. A slow write could otherwise overwrite newer events.
 - Keep the original `max_age` deadline when retrying a reliable event or

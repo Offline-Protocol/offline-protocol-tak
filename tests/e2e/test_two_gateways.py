@@ -563,3 +563,31 @@ async def test_queued_chat_survives_a_restart_of_the_sending_gateway(tmp_path):
     finally:
         await a.stop()
         await b.stop()
+
+
+@pytest.mark.parametrize("command", ["run", "address"])
+async def test_partial_start_releases_store(command, tmp_path, monkeypatch):
+    from offline_protocol_sdk import ProtocolManager
+
+    from op_tak.cli import _address
+    from op_tak.config import from_dict
+    from op_tak.gateway import Gateway
+
+    cfg = from_dict({"gateway": {"name": "failed-start", "store_key_env": "", "state_dir": str(tmp_path)}})
+    original = ProtocolManager.start
+    managers = []
+
+    async def fail_after_start(manager):
+        await original(manager)
+        managers.append(manager)  # Keep the manager alive while the next one opens the same store.
+        raise RuntimeError("simulated startup failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(ProtocolManager, "start", fail_after_start)
+        with pytest.raises(RuntimeError, match="simulated startup failure"):
+            if command == "run":
+                await Gateway(cfg).start()
+            else:
+                await _address(cfg)
+    assert managers
+    assert await _address(cfg) == 0

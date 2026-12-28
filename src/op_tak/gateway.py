@@ -217,6 +217,15 @@ class Gateway:
         return self.uid or "op-tak-gateway"
 
     async def start(self) -> None:
+        try:
+            await self._start()
+        except BaseException:
+            # Later listeners can fail after the mesh has locked its stores
+            # and the earlier listeners have bound their ports.
+            await self.stop()
+            raise
+
+    async def _start(self) -> None:
         self.started_at = time.time()
         if self._mesh is None:
             from .mesh import SdkMesh

@@ -439,3 +439,28 @@ async def test_stop_serializes_final_save_after_inflight_snapshot(monkeypatch):
         assert writes == [1, 2]
     finally:
         release.set()
+
+
+async def test_failed_start_releases_listener_mesh_and_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from op_tak.status import StatusServer
+
+    mesh = FakeMesh(FakeBus(), "off1aaaaaaaaaaaaaaaa")
+    mesh.stop = AsyncMock()
+    gateway = Gateway(cfg("partial", gateway={"status_listen": "127.0.0.1:0"}), mesh)
+
+    async def fail_status(self):
+        raise OSError("cannot start status")
+
+    monkeypatch.setattr(StatusServer, "start", fail_status)
+    try:
+        with pytest.raises(OSError, match="cannot start status"):
+            await gateway.start()
+        assert gateway.tcp.port
+        async with await asyncio.start_server(lambda *_: None, "127.0.0.1", gateway.tcp.port):
+            pass
+        assert not gateway._tasks
+        mesh.stop.assert_awaited_once()
+    finally:
+        await gateway.stop()
