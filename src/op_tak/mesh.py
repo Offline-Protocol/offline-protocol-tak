@@ -192,7 +192,7 @@ class SdkMesh:
         self.callsign = callsign
         self.on_event = on_event
         self.stats = MeshStats()
-        self._ephemeral_recent: dict[str, OrderedDict[str, tuple[CotEvent, Rule, float]]] = {}
+        self._ephemeral_recent: dict[str, OrderedDict[str, tuple[CotEvent, Rule, float, int]]] = {}
         self._direct_before: set[str] = set()
         self.security_warnings: dict[str, int] = {}
         self.security_warning_last: dict[str, Any] = {}
@@ -208,9 +208,9 @@ class SdkMesh:
         #: address -> time.monotonic() when it was forgotten for silence.
         self._forgotten: OrderedDict[str, float] = OrderedDict()
         self._clock_warned: dict[str, float] = {}
-        #: message id -> (event, rule, peer, attempt) for reliable sends the
+        #: message id -> (event, rule, peer, attempt, expiry) for reliable sends the
         #: SDK has not settled yet.
-        self._reliable: OrderedDict[str, tuple[CotEvent, Rule, str, int]] = OrderedDict()
+        self._reliable: OrderedDict[str, tuple[CotEvent, Rule, str, int, int]] = OrderedDict()
         #: (uid, peer) -> message id of the newest reliable latest-mode send.
         self._outstanding: dict[tuple[str, str], str] = {}
         self._id_to_key: dict[str, tuple[str, str]] = {}
@@ -443,14 +443,16 @@ class SdkMesh:
         self.stats.last_failure = reason
         if tracked is None:
             return
-        cot, rule, peer, attempt = tracked
+        cot, rule, peer, attempt, expires = tracked
         if "expired" in reason.lower() or attempt >= MAX_RESENDS:
             logger.info("gave up on %s to %s after %d attempts: %s", cot.uid, peer, attempt + 1, reason)
             return
         logger.info("the SDK gave up on %s to %s (%s); sending it again", cot.uid, peer, reason)
 
         def again() -> None:
-            if peer in self.targets() and self.send_event(cot, rule, only=peer, stored=True, attempt=attempt + 1):
+            if peer in self.targets() and self.send_event(
+                cot, rule, only=peer, stored=True, attempt=attempt + 1, deadline_ms=expires
+            ):
                 self.stats.resent_after_failure += 1
 
         self._later(RESEND_PAUSE_S * (attempt + 1), again)
@@ -589,6 +591,7 @@ class SdkMesh:
         if peer is None:
             return
         self._hello_at.pop(address, None)
+        self._ephemeral_recent.pop(address, None)
         self._clock_warned.pop(address, None)
         for key in [k for k in self._outstanding if k[1] == address]:
             self._id_to_key.pop(self._outstanding.pop(key), None)
@@ -646,8 +649,10 @@ class SdkMesh:
         if not recent or peer not in self.targets():
             return
         cutoff = time.monotonic() - RESEND_WINDOW_S
-        again = [(event, rule) for event, rule, at in recent.values() if at >= cutoff]
-        resent = sum(self.send_event(event, rule, only=peer, stored=True) for event, rule in again)
+        resent = sum(
+            self.send_event(event, rule, only=peer, stored=True, deadline_ms=expires)
+            for event, rule, at, expires in recent.values() if at >= cutoff
+        )
         if resent:
             self.stats.resent_after_link_loss += resent
             logger.info("link to %s went down: %d recent positions sent again with store and forward", peer, resent)
@@ -757,7 +762,8 @@ class SdkMesh:
         ]
 
     def send_event(
-        self, event: CotEvent, rule: Rule, only: str | None = None, stored: bool = False, attempt: int = 0
+        self, event: CotEvent, rule: Rule, only: str | None = None, stored: bool = False, attempt: int = 0,
+        deadline_ms: int | None = None,
     ) -> int:
         """Fan one event out to every known gateway (or only to ``only``).
         Returns how many took it. ``stored`` never sends without store and
@@ -768,6 +774,8 @@ class SdkMesh:
 
         now = int(time.time() * 1000)
         expires = min(event.stale_ms, now + int(rule.max_age * 1000))
+        if deadline_ms is not None:
+            expires = min(expires, deadline_ms)
         if expires <= now + 1000:
             self.stats.expired_before_send += 1
             return 0
@@ -806,7 +814,7 @@ class SdkMesh:
                     self.peers[peer].events_sent += 1
                     sent += 1
                     recent = self._ephemeral_recent.setdefault(peer, OrderedDict())
-                    recent[uid_key] = (event, rule, time.monotonic())
+                    recent[uid_key] = (event, rule, time.monotonic(), expires)
                     while len(recent) > RESEND_MAX_PER_PEER:
                         recent.popitem(last=False)
                     continue
@@ -826,7 +834,7 @@ class SdkMesh:
             self.peers[peer].events_sent += 1
             sent += 1
             if rule.mode == "reliable" and isinstance(message_id, str):
-                self._reliable[message_id] = (event, rule, peer, attempt)
+                self._reliable[message_id] = (event, rule, peer, attempt, expires)
                 while len(self._reliable) > MAX_TRACKED_RELIABLE:
                     self._reliable.popitem(last=False)
             if latest:

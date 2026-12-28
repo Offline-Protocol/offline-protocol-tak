@@ -133,3 +133,15 @@ def test_mesh_events_obey_the_receivers_addressed_setting():
     assert p.admit_mesh(direct).reason == "addressed"
     p2, _ = make({"forward": {"addressed_events": "broadcast"}})
     assert p2.admit_mesh(direct).forward
+
+
+def test_returning_echo_cannot_shorten_a_long_event_dedup_window():
+    policy, clock = make()
+    event = vector("geochat-all.xml")
+    event = replace(event, stale_ms=event.time_ms + 3_600_000)
+    assert policy.admit_mesh(event).forward
+    clock.t += 1
+    echo = event.with_flow_tag("op-tak-other")
+    assert policy.admit_local(echo).reason == "already_bridged"
+    clock.t += policy.cfg.forward.dedup_window + 1
+    assert policy.admit_mesh(event).reason == "duplicate"

@@ -4,6 +4,17 @@ All notable changes to this project are listed here. The format follows
 Keep a Changelog, and versions follow semantic versioning (within 0.x, a
 minor version may change configuration options; the changelog says how).
 
+## [Unreleased]
+
+### Fixed
+
+- Wait for any replay cache write to finish before saving the final snapshot
+  on shutdown. A slow write could otherwise overwrite newer events.
+- Keep the original `max_age` deadline when retrying a reliable event or
+  resending a position after a link failure.
+- Preserve the duplicate suppression deadline when a gateway hears an echo
+  of a long-lived event.
+
 ## [0.1.2] - 2026-12-26
 
 Fixes found by fuzzing, by trying odd configurations, and by running real

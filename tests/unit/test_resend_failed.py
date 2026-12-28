@@ -157,3 +157,31 @@ def test_a_retry_ceiling_out_of_range_is_refused():
     for bad in ("0s", "500ms", "2h", "nan"):
         with pytest.raises(ConfigError):
             from_dict({"mesh": {"retry_max_delay": bad}})
+
+
+def test_retry_cannot_restart_rule_max_age(monkeypatch):
+    m, proto, delayed, cfg = make()
+    ev = chat()
+    rule = replace(cfg.rule_for(ev.type), max_age=5.0)
+    assert m.send_event(ev, rule) == 1
+    m._handle(failed(proto.sent[-1][2]))
+    now = time.time()
+    monkeypatch.setattr(mesh_mod.time, "time", lambda: now + 10)
+    for _, callback in delayed:
+        callback()
+    assert len(proto.sent) == 1
+
+
+def test_position_link_loss_resend_obeys_original_max_age(monkeypatch):
+    m, proto, _, cfg = make()
+    ev = vector("pli-atak.xml")
+    rule = replace(cfg.rule_for(ev.type), max_age=5.0)
+    m.neighbors.add(PEER)
+    m._watch_links()
+    assert m.send_event(ev, rule) == 1
+    assert m.stats.sends_ephemeral == 1
+    now = time.time()
+    monkeypatch.setattr(mesh_mod.time, "time", lambda: now + 10)
+    m.neighbors.clear()
+    m._watch_links()
+    assert len(proto.sent) == 1
