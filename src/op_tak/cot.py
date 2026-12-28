@@ -316,6 +316,11 @@ def parse_xml(data: bytes | str) -> CotEvent:
         raise CotError(f"event is nested deeper than {MAX_DEPTH} levels")
     if root.tag != "event":
         raise CotError(f"root element is <{root.tag}>, not <event>")
+    # Never forward an event with handling instructions stripped on conversion.
+    for attr in root.attrib:
+        name = attr.rsplit("}", 1)[-1].lower().replace("_", "").replace("-", "")
+        if name in ("caveat", "releasableto"):
+            raise CotError("unsupported event handling attribute")
     uid = root.get("uid")
     etype = root.get("type")
     if not uid:

@@ -137,6 +137,19 @@ def _fields(data: bytes) -> dict[int, list[object]]:
     return out
 
 
+def _nested(fields: dict[int, list[object]], num: int) -> dict[int, list[object]] | None:
+    """Merge singular embedded messages so earlier handling fields cannot be lost."""
+    if num not in fields:
+        return None
+    merged = {}
+    for wire, value in fields[num]:
+        if wire != 2:
+            raise ProtoError(f"field {num}: expected a message")
+        for key, entries in _fields(value).items():
+            merged.setdefault(key, []).extend(entries)
+    return merged
+
+
 def _get(fields: dict[int, list[object]], num: int, kind: str):
     items = fields.get(num)
     if not items:
@@ -309,19 +322,21 @@ def decode_message(data: bytes) -> tuple[CotEvent | None, TakControl | None]:
             max_proto_version=_get(f, 2, "uint") or 0,
             contact_uid=_get(f, 3, "str") or "",
         )
-    ev_raw = _get(top, 2, "msg")
-    if ev_raw is None:
+    f = _nested(top, 2)
+    if f is None:
         return None, control
-    f = _fields(ev_raw)
+    if 16 in f or 17 in f:  # CotEvent.caveat and CotEvent.releasableTo
+        raise ProtoError("unsupported event handling field")
     uid = _get(f, 5, "str")
     etype = _get(f, 1, "str")
     if not uid or not etype:
         raise ProtoError("cotEvent has no uid or type")
     send = _get(f, 6, "uint") or 0
     detail_xml: str | None = None
-    det_raw = _get(f, 15, "msg")
-    if det_raw is not None:
-        d = _fields(det_raw)
+    d = _nested(f, 15)
+    if d is not None:
+        if 8 in d:  # Detail.extensionDetails needs a registered decoder.
+            raise ProtoError("unsupported encoded detail extension")
         parts = [_get(d, 1, "str") or ""]
         for num in sorted(_BY_FIELD):
             sub_raw = _get(d, num, "msg")

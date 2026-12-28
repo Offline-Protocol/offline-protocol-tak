@@ -39,6 +39,8 @@ Teams can retain their existing TAK clients and connect a remote site to a centr
 
 The gateway reads Cursor-on-Target XML and the published [TAK Protocol v1 schemas](https://github.com/TAK-Product-Center/atak-civ/tree/main/takproto). It filters events, queues them for delivery and preserves unfamiliar XML details. The [mesh envelope](docs/ARCHITECTURE.md) is specific to this gateway. Forwarding an event does not validate its operational content.
 
+**Compatibility limit on `main`.** The gateway rejects events carrying `caveat` or `releasableTo` handling attributes and protobuf `extensionDetails`. It cannot preserve those fields across conversions. Earlier releases can silently discard them. Do not rely on this gateway to enforce access or disclosure policies.
+
 Evaluate the gateway with two isolated networks. Verify which event types cross the link, how position updates recover after an outage and which clients receive replayed events. CI uses independent TAK implementations. Validation with the target devices and official TAK Server remains a deployment step.
 
 [Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)

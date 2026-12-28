@@ -168,6 +168,31 @@ def test_protobuf_input_is_checked_the_same_way(fields):
         codec.decode_stream_item("proto", body)
 
 
+@pytest.mark.parametrize("name", ["caveat", "releasableTo", "releasableto", "releasable_to"])
+def test_xml_does_not_silently_remove_handling_attributes(name):
+    data = event_xml().replace(b"<event ", f'<event {name}="example" '.encode(), 1)
+    with pytest.raises(codec.DecodeError, match="handling"):
+        codec.decode_datagram(data)
+
+
+@pytest.mark.parametrize("number", [16, 17])
+def test_protobuf_does_not_silently_remove_handling_fields(number):
+    good = takproto.encode_message(parse_xml(event_xml()))
+    event = takproto._get(takproto._fields(good), 2, "msg")
+    field = takproto._str(number, "example")
+    # Singular embedded messages are merged on the wire.
+    for body in (takproto._msg(2, event + field), takproto._msg(2, field) + good):
+        with pytest.raises(codec.DecodeError, match="handling"):
+            codec.decode_stream_item("proto", body)
+
+
+def test_protobuf_rejects_unsupported_encoded_detail():
+    good = takproto.encode_message(parse_xml(event_xml()))
+    extension = takproto._msg(8, takproto._uint(1, 1) + takproto._msg(2, b"example"))
+    with pytest.raises(codec.DecodeError, match="extension"):
+        codec.decode_datagram(takproto.frame_mesh(takproto._msg(2, takproto._msg(15, extension)) + good))
+
+
 def _with(e, fields):
     for k, v in fields.items():
         setattr(e, k, v)
