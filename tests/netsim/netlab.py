@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A network lab built from Linux network namespaces, for running real
 gateway processes over links that lose, delay, reorder and duplicate
 packets (tc netem), go dark, and come back.

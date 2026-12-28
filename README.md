@@ -37,6 +37,8 @@ Teams can retain their existing TAK clients and connect a remote site to a centr
 
 ## Integration assessment
 
+The gateway reads Cursor-on-Target XML and the published [TAK Protocol v1 schemas](https://github.com/TAK-Product-Center/atak-civ/tree/main/takproto). It filters events, queues them for delivery and preserves unfamiliar XML details. The [mesh envelope](docs/ARCHITECTURE.md) is specific to this gateway. Forwarding an event does not validate its operational content.
+
 Evaluate the gateway with two isolated networks. Verify which event types cross the link, how position updates recover after an outage and which clients receive replayed events. CI uses independent TAK implementations. Validation with the target devices and official TAK Server remains a deployment step.
 
 [Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
@@ -542,6 +544,12 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
 - **Technical issues** — Use [GitHub Issues](https://github.com/Offline-Protocol/offline-protocol-tak/issues) to report a reproducible problem. Include the adapter version, platform and sanitized configuration.
 - **Security reports** — Request a private reporting channel through [Offline Protocol](https://offlineprotocol.com). Keep credentials, network details and operational logs out of issue reports.
 - **Commercial licensing** — Contact [legal@offlineprotocol.com](mailto:legal@offlineprotocol.com) with the intended deployment and distribution model.
+
+## Support and trade compliance
+
+The public repository provides software **as is**. It includes no dedicated technical support, custom integration or hosted services. Offline Protocol does not provide those services to restricted parties, in restricted jurisdictions or for restricted end uses where applicable sanctions or export controls prohibit them.
+
+Use GitHub Issues for reproducible software defects and feature proposals. Share only synthetic examples. For U.S. guidance, consult [OFAC sanctions programs](https://ofac.treasury.gov/sanctions-programs-and-country-information) and [EAR Part 746](https://www.bis.gov/regulations/ear/746).
 
 ## Development
 

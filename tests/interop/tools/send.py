@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Send one CoT vector with PyTAK.
 
   send.py URL VECTOR [--uid U] [--proto] [--repeat N] [--stale-offset S]

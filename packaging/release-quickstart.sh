@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Follows the README quickstart and install table from a published GitHub
 # Release, as a new user would: download with gh, check SHA256SUMS, install
 # the wheel in a fresh venv (and unpack the binary for this machine, on

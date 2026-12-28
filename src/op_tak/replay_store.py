@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The replay cache on disk, so a TAK client that connects after the gateway
 restarted is still shown the recent SA, as TAK Server does.
 

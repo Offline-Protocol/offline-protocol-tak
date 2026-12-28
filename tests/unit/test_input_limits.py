@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for input the gateway must refuse or bound: found by the
 fuzz tests and by flooding a gateway with hostile clients."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two gateway processes over a mesh link impaired with tc netem: packet
 loss of 5, 20 and 50 percent, 300 ms delay with jitter, reordering and
 duplication. The impairment is on from before the gateways start, so

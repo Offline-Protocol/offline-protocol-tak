@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The TAK side: SA multicast, the local streaming endpoint stock TAK clients
 connect to, and the optional upstream TAK Server link."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for faults found by the network simulation: clients
 that stop reading, wall-clock steps, and a replay cache lost on restart."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for the second netsim run: gateways whose clocks
 differ by minutes, and a dead gateway that was never forgotten because its
 neighbours kept naming it.

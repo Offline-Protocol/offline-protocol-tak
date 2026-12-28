@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A small read-only HTTP endpoint: ``/health`` and ``/status`` (JSON).
 
 Bound to loopback by default. It reports addresses, counters and the

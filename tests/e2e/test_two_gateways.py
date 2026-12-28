@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two (or three) real gateways, each with its own Offline Protocol engine and
 sealed store, joined only by the SDK's peer-stream transport on loopback."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Faults between and inside gateways, with real gateway processes in
 network namespaces: a link outage and recovery, killing and restarting each
 side mid-traffic, clock skew and clocks that step backwards and forwards,

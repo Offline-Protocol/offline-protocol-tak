@@ -49,10 +49,10 @@ None of these are done for 0.1.0, 0.1.1 or 0.1.2.
 - [ ] **Trademark review.** The README names TAK, ATAK, iTAK and WinTAK
       to describe compatibility and carries a non-affiliation statement.
       Counsel to confirm the wording.
-- [ ] **License review.** AGPL-3.0 for this repository, the dual-license
+- [ ] **License review.** AGPL-3.0-only for this repository, the dual-license
       wording in the README, and whether outside contributions need a
       contributor license agreement. Dependency licenses: the Offline
-      Protocol SDK (AGPL-3.0), defusedxml (PSF), cryptography (Apache-2.0
+      Protocol SDK (AGPL-3.0-only), defusedxml (PSF), cryptography (Apache-2.0
       or BSD). Test-only: takproto (MIT), PyTAK (Apache-2.0), taky (MIT).
       The standalone binaries bundle Python (PSF) and the dependencies
       above; confirm the notices shipped with them are sufficient.

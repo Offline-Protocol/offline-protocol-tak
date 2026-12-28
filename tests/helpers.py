@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Shared test helpers: load a vector and move its times to the present."""
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs the README quickstart step by step against an installed gateway and
 # fails unless the position and the chat sent into side A come out of side B.
 #   packaging/quickstart-check.sh /path/to/op-tak-gateway [/path/to/examples/configs]

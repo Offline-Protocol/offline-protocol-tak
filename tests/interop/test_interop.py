@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Interop: real TAK software on two isolated networks, joined only by two
 gateways talking over the Offline Protocol mesh.
 

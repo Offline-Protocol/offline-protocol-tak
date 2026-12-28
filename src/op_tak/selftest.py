@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two gateways in one process, joined only by the Offline Protocol mesh on
 loopback, with a TAK stream client on each side.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the standalone op-tak-gateway binary for this machine's architecture
 # and pack it with the license, docs and examples.
 #   packaging/build-binary.sh OUTDIR

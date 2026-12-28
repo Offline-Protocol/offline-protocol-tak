@@ -83,7 +83,7 @@ up to date with `main` before it is merged.
 
 ## License
 
-Contributions are licensed under the GNU AGPL-3.0, like the rest of the
+Contributions are licensed under the AGPL-3.0-only, like the rest of the
 project. Because Offline Protocol also offers the project under a
 commercial license, outside contributions may need a contributor license
 agreement; this will be settled before the first outside contribution is

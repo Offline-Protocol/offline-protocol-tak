@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Turning wire messages into events and back, for every TAK framing."""
 
 from __future__ import annotations

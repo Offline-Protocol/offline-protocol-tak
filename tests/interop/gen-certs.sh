@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Throwaway PKI for the interop run: a CA, the TAK server's certificate, and
 # client certificates for the gateway and the test clients. Generated fresh
 # on every run; nothing here is a real key.

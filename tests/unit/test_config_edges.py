@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bad and edge-case configurations: each must be refused with a message
 that names the option, or accepted and run as documented. Found by trying
 values the docs do not rule out (TOML allows nan and inf)."""

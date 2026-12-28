@@ -387,7 +387,7 @@ If your product already uses the Offline Protocol SDK, do not run two
 engines on one identity. Run the gateway with its own `state_dir`; it will
 appear to your app as another peer.
 
-Licensing: the gateway is AGPL-3.0. Shipping it inside a closed product,
+Licensing: the gateway is AGPL-3.0-only. Shipping it inside a closed product,
 or running a modified copy as a network service, needs the source offer
 the AGPL requires, or a commercial license from Offline Protocol
 (https://offlineprotocol.com).

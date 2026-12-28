@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Cursor-on-Target events: parse CoT XML, write it back, and read the fields
 the gateway decides on (uid, type, time, stale).
 

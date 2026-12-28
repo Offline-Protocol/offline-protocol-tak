@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Bring the interop stack up or down (CI runs this; it needs Docker).
 #   tests/interop/run.sh up      build images, generate certs, start everything
 #   tests/interop/run.sh logs    print every container's log and the gateways' status

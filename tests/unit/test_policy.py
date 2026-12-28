@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from dataclasses import replace
 
 from helpers import vector

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TAK Protocol Version 1: the protobuf ``TakMessage`` and its two framings.
 
 A small hand-written protobuf codec for the eleven messages the TAK protocol

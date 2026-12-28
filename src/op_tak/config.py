@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Gateway configuration: a TOML file, every option with a default.
 
 ``docs/CONFIGURATION.md`` documents each option; keep the two in step.

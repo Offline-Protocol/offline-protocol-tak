@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """An in-memory stand-in for the mesh, so gateway logic is tested without the SDK."""
 
 from __future__ import annotations

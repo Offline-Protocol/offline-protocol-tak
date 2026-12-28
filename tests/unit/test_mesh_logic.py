@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The gateway peer set and message handling, without an engine."""
 
 import time

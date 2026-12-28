@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A reliable event the SDK gives up on is sent again while it is still
 worth delivering.
 

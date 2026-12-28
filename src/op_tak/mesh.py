@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The gateway's side of the Offline Protocol mesh.
 
 Built on the Python SDK's ``ProtocolManager``: the peer-stream transport

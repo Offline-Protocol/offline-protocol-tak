@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Our protobuf codec against an independent one (takproto on Google protobuf)."""
 
 import pytest

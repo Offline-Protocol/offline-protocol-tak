@@ -6,6 +6,11 @@ minor version may change configuration options; the changelog says how).
 
 ## [Unreleased]
 
+### Changed
+
+- Identify first-party source files with the AGPL-3.0-only SPDX header.
+- Clarify the scope of support and trade restrictions in the README and issue templates.
+
 ### Fixed
 
 - Release open listeners, background tasks and SDK stores on partial

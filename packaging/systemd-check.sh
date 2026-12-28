@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs the service install from docs/INTEGRATION.md ("Run it as a service")
 # on a real systemd host, then checks that the service runs as op-tak, can
 # read its configuration, keeps its mesh address across a restart, and

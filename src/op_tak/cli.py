@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """``op-tak-gateway``: run the gateway, check a configuration, print the mesh
 address, run the built-in self-test, or send and watch test CoT."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The gateway: TAK traffic in, policy, the mesh, TAK traffic out."""
 
 from __future__ import annotations

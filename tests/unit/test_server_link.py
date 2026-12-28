@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The upstream TAK Server link against servers that misbehave: one that
 presents a certificate from a CA we do not trust, one that does not speak
 TLS at all, one that rejects our client certificate, one that drops the

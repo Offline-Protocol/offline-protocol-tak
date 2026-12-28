@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Record every CoT event a TAK client would see, one JSON line each.
 
   listen.py MODE TARGET OUT [--local-addr IP] [--tls-cert ...]

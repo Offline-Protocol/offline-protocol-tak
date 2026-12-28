@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Mutation helpers for the fuzz tests: take real CoT (the vectors, their
 protobuf and envelope forms) and break it in the ways hostile or broken
 senders do. Seeded, so a failure in CI can be replayed locally with the

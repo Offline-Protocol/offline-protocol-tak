@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Shared by the interop tools. These tools never import the gateway: they
 use PyTAK and takproto (independent open-source TAK implementations) and the
 standard library, so they check the gateway from the outside."""

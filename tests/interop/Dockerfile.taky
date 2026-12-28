@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # taky, an open-source TAK server (CoT routing over TLS with client certificates).
 FROM python:3.11-slim-bookworm
 RUN pip install --no-cache-dir "taky==0.10" "setuptools<81"

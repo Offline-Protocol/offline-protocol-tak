@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Network-namespace tests: real gateway processes over impaired links.
 
 Linux only, as root (CI runs them with sudo on the GitHub runner):

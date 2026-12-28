@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """What the gateway forwards: the allowlist, duplicate suppression, stale
 checks, size limits and rate limits. Socket-free, so every decision is unit
 tested with a fake clock."""

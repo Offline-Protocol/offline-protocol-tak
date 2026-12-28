@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Load and resource exhaustion with real gateway processes: 50 TAK clients
 on one gateway (some slow, some that never read), floods, oversized
 messages, connection storms, and a soak that records memory and queue

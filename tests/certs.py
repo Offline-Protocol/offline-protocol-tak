@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Throwaway test certificates, generated per test run. Never real keys."""
 
 from __future__ import annotations

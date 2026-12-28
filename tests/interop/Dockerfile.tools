@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # TAK test clients: PyTAK and takproto, the open-source Python TAK stack.
 FROM python:3.12-slim-bookworm
 RUN pip install --no-cache-dir "pytak[with-crypto]==7.6.1" "takproto==3.0.1"

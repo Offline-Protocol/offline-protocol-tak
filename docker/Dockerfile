@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # The gateway as a container image. Build from the repository root:
 #   docker build -f docker/Dockerfile -t offline-protocol-tak .
 # Multicast needs the host network (or a macvlan) to reach the phones' Wi-Fi:

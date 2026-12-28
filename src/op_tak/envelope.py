@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """What one gateway sends another over the mesh.
 
 The SDK carries text, so binary payloads are base64. Two kinds:

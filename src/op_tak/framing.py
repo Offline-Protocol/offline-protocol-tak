@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Cutting a TCP byte stream into CoT messages.
 
 TAK streams carry either concatenated XML ``<event>`` documents (protocol

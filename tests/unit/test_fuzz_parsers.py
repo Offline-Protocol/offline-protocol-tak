@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fuzz and property tests for every parser the gateway runs on input it does
 not control: CoT XML, TAK protobuf (mesh and stream framing), the stream
 splitter, the mesh envelope and the gateway hello.

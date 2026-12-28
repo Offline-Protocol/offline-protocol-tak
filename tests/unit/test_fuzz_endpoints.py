@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Hostile input on every network-facing endpoint of a running gateway: the
 TCP and TLS streaming endpoints, the multicast receiver, the mesh receiver
 and the status endpoint.
