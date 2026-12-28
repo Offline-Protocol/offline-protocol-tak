@@ -35,8 +35,8 @@ async def _run(cfg) -> int:
         with contextlib.suppress(NotImplementedError, RuntimeError):
             loop.add_signal_handler(sig, stop.set)
     await gateway.start()
-    print(f"op-tak-gateway {__version__} running; mesh address {gateway.mesh.address}", flush=True)
     try:
+        print(f"op-tak-gateway {__version__} running; mesh address {gateway.mesh.address}", flush=True)
         await stop.wait()
     finally:
         await gateway.stop()
@@ -57,9 +57,11 @@ async def _address(cfg) -> int:
     pm = ProtocolManager(
         protocol_config, None, store_key=load_store_key(cfg), mls_root=state / "mls", state_root=state / "state"
     )
-    await pm.start()
-    print(pm.local_address)
-    await pm.close()
+    try:
+        await pm.start()
+        print(pm.local_address)
+    finally:
+        await pm.close()
     return 0
 
 

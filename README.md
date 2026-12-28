@@ -1,84 +1,73 @@
-# offline-protocol-tak
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-white.png">
+    <img src="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-black.png" width="120" alt="Offline Protocol logo">
+  </picture>
+</p>
 
-When TAK users are split across places with no shared network, their
-devices stop seeing each other: positions freeze, chat stops, markers drawn
-on one side never appear on the other. This gateway fixes that. Put one on
-each side, give them any link the Offline Protocol mesh can use (a LAN, a
-point-to-point radio's Ethernet port, a chain of other mesh devices, and
-optionally Bluetooth LE or an internet relay when one exists), and ATAK,
-iTAK, WinTAK and TAK Server on each side see the other side's
-Cursor-on-Target traffic.
+# Offline Protocol TAK Gateway
 
-No plugin is needed on the TAK devices. The gateway speaks to them the way
-they already talk to each other: SA multicast on the local Wi-Fi, a TCP or
-TLS streaming endpoint they can add as a server, and an optional uplink to a
-TAK Server.
+> Exchange positions, chat and map overlays between separate TAK networks over intermittent links.
 
-It is for teams that run TAK where connectivity comes and goes: field
-teams on separate Wi-Fi islands, vehicles that drive in and out of range, a
-command post that needs the field picture on its TAK Server, and integrators
-who build kits or appliances around TAK.
+[![CI](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml?query=branch%3Amain)
+[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2)
+[![Python SDK v0.36.0](https://img.shields.io/badge/Python%20SDK-v0.36.0-orange.svg?logo=pypi)](https://pypi.org/project/offline-protocol-sdk/0.36.0/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only%20or%20Commercial-blue.svg)](#license)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey.svg)](#install)
 
-## Contents
+A gateway at each site exchanges selected Cursor-on-Target (CoT) events with its peers.
+Teams can retain their existing TAK clients and connect a remote site to a central TAK Server through a [TLS uplink](examples/configs/tak-server-uplink.toml).
 
-- [How it works](#how-it-works)
-- [Quickstart (about 10 minutes)](#quickstart-about-10-minutes)
-- [Install](#install)
-- [Connect TAK clients](#connect-tak-clients)
-- [Configuration summary](#configuration-summary)
-- [Limits](#limits)
-- [Security model](#security-model)
-- [What is tested](#what-is-tested)
-- [Not yet tested](#not-yet-tested)
-- [Guides](#guides)
-- [License](#license)
+**Licensing** — [AGPL-3.0-only](LICENSE) or a [commercial agreement](#license) with Offline Protocol, Inc.
 
-## How it works
+## Features
 
-```mermaid
-flowchart LR
-  subgraph SiteA[Site A: own Wi-Fi, no link to B]
-    A1[ATAK phones] -- SA multicast 239.2.3.1:6969<br/>chat 224.10.10.1:17012 --- GA
-    A2[WinTAK / iTAK] -- TCP 8087 or TLS 8089 --- GA
-    GA[Gateway A]
-  end
-  subgraph SiteB[Site B]
-    GB[Gateway B]
-    GB --- B1[ATAK phones]
-    GB -- TLS client cert --- TS[TAK Server]
-  end
-  GA <-- Offline Protocol mesh<br/>MLS end-to-end encrypted<br/>multi-hop, store and forward --> GB
-```
+- **TAK Clients** — Connect ATAK, iTAK and WinTAK over multicast, TCP or TLS without installing a plugin ([connections](#connect-tak-clients)).
+- **Cursor-on-Target** — Read XML and TAK Protocol Version 1, including protobuf mesh and stream frames.
+- **TAK Server** — Connect a local network to a server over TLS with a client certificate ([example](examples/configs/tak-server-uplink.toml)).
+- **Event Filters** — Choose which positions, chats, emergencies, markers, routes and drawings cross the mesh ([rules](docs/CONFIGURATION.md#forwardrules)).
+- **Position Updates** — Replace a queued position with the newest report for that user. Set a rate limit for each event type.
+- **Store and Forward** — Queue chat and markers across a disconnection until they expire or a path returns.
+- **Client Replay** — Show newly connected clients the latest unexpired positions, markers, routes and drawings.
+- **Peer Discovery** — Find gateways on the LAN with DNS-SD or configure peer endpoints explicitly.
+- **End-to-End Encryption** — The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk) encrypts events between gateways with MLS.
+- **Loop Prevention** — Suppress duplicate events and recognize traffic returning from the mesh ([architecture](docs/ARCHITECTURE.md#duplicates-and-loops)).
 
-Each gateway:
+> **Before deployment**, set `mesh.allowed_gateways` on each gateway. An empty allowlist permits any reachable gateway that completes the handshake to receive forwarded traffic. See the [security model](#security-model).
 
-1. Hears CoT from its side: SA and GeoChat multicast, TAK clients connected
-   to its streaming endpoint, and (if configured) a TAK Server. XML and TAK
-   Protocol Version 1 (protobuf, mesh and stream framing) are both accepted.
-2. Decides what is worth sending: a type allowlist (positions, chat,
-   emergencies, markers, routes, drawings by default), duplicate suppression
-   by uid and time, stale events dropped, size limits, per-type rate limits,
-   and the newest position per user replacing older ones that have not left
-   yet.
-3. Sends each event to every other gateway it knows by its `off1...` mesh
-   address. The Offline Protocol SDK encrypts it end to end (MLS), carries it
-   across whatever devices are in between, and holds it while no path exists
-   (until the event goes stale or reaches the rule's `max_age`).
-4. On the other side, writes the event to that side's multicast groups, its
-   connected TAK clients and its TAK Server, stamped so no gateway sends it
-   back. A TAK client that connects later is shown the newest position,
-   marker, route and drawing for each uid, as TAK Server does.
+## Integration assessment
 
-Gateways find each other on a LAN with DNS-SD, or from a list of peer
-endpoints, and learn gateways further away from each other's greetings.
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full message flow.
+Evaluate the gateway with two isolated networks. Verify which event types cross the link, how position updates recover after an outage and which clients receive replayed events. CI uses independent TAK implementations. Validation with the target devices and official TAK Server remains a deployment step.
 
-## Quickstart (about 10 minutes)
+[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
 
-Two gateways on one computer, joined only by the mesh, with a test client
-on each side. Linux or macOS with Python 3.11 or later, and the GitHub CLI
-(`gh`) signed in with access to this repository, because releases are
-private for now.
+## Install
+
+| Option | When to use it | How |
+|--------|----------------|-----|
+| Standalone binary | Linux x86_64 or arm64 with glibc 2.35 or later. No separate Python installation required | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
+| Python wheel | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
+| Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` for multicast access to the client network |
+| [From source](#building-the-gateway) | Development | `pip install -e '.[dev]'` |
+
+Downloads are available from [GitHub Releases](https://github.com/Offline-Protocol/offline-protocol-tak/releases).
+You need repository access and either `gh auth login` or a signed-in browser. Check downloads against `SHA256SUMS` from
+the same release (`sha256sum -c SHA256SUMS --ignore-missing`). Nothing is
+published to PyPI or a container registry yet.
+
+The SDK's Linux wheels need glibc 2.34 or later (Debian 12, Ubuntu 22.04,
+Raspberry Pi OS bookworm and newer). There is no wheel for musl (Alpine).
+
+For a service install with systemd, see
+[deploy/systemd/op-tak-gateway.service](deploy/systemd/op-tak-gateway.service)
+and [docs/INTEGRATION.md](docs/INTEGRATION.md#run-it-as-a-service).
+
+## Quick Start
+
+**Local evaluation · 10 minutes.** Verify that a position and a chat message cross between two gateways on one computer. The gateways
+communicate only over the mesh. Use Python 3.11 or later on Linux or
+Apple Silicon macOS and sign in to the GitHub CLI (`gh`) with an account
+that can read the [private release](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2).
 
 ```bash
 # 1. Download the wheel from the release and install it
@@ -94,8 +83,10 @@ mkdir -p ~/op-tak-lab && cd ~/op-tak-lab
 op-tak-gateway example lab-loopback-a > lab-a.toml
 op-tak-gateway example lab-loopback-b > lab-b.toml
 op-tak-gateway run -c lab-a.toml        # terminal 1
-op-tak-gateway run -c lab-b.toml        # terminal 2 (cd ~/op-tak-lab first)
+op-tak-gateway run -c lab-b.toml        # terminal 2
 ```
+
+In each new terminal, run `source ~/op-tak/bin/activate` and `cd ~/op-tak-lab` first.
 
 The example configs ship inside the wheel and the binary
 (`op-tak-gateway example` lists them), and are also in
@@ -105,7 +96,7 @@ Side A serves TAK clients on `127.0.0.1:8087` and side B on
 `127.0.0.1:8097`. Multicast is off in these two configs, so the only path
 between them is the mesh on `127.0.0.1:7878`. Without `OP_TAK_STORE_KEY`
 set, each gateway creates a store key file in its state directory and logs
-a warning; that is fine for a trial (see [Security model](#security-model)).
+a warning. Use this default only for local evaluation. See [Security model](#security-model) for deployment settings.
 
 ```bash
 # 4. Check that A has found B over the mesh ("proved": true)
@@ -125,40 +116,53 @@ against both binaries (`packaging/quickstart-check.sh`). To try
 it with real TAK clients, point ATAK or WinTAK at side A's endpoint (see
 [Connect TAK clients](#connect-tak-clients)) and another at side B's.
 
-For real deployments start from
+For deployment, start with
 [examples/configs/minimal.toml](examples/configs/minimal.toml) and the
 recipes in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
-## Install
+## Building the Gateway
 
-| Option | When to use it | How |
-|--------|----------------|-----|
-| Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
-| Python wheel | Any Linux or macOS host with Python 3.11+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
-| Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` so multicast reaches the phones' Wi-Fi |
-| From source | Development | `pip install -e '.[dev]'` |
+From the repository root, use Python 3.11 or later in a virtual environment.
 
-Releases are attached to this repository's GitHub Releases, which are
-private: you need read access to the repository, and `gh auth login` (or
-the Releases page in a browser). Check downloads against `SHA256SUMS` from
-the same release (`sha256sum -c SHA256SUMS --ignore-missing`). Nothing is
-published to PyPI or a container registry yet.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[dev]'
+op-tak-gateway selftest
+```
 
-The SDK's Linux wheels need glibc 2.34 or later (Debian 12, Ubuntu 22.04,
-Raspberry Pi OS bookworm and newer). There is no wheel for musl (Alpine).
+The self-test sends a position and a chat between two gateways on the same computer.
+For service and container installations, see the [integration guide](docs/INTEGRATION.md).
 
-For a service install with systemd, see
-[deploy/systemd/op-tak-gateway.service](deploy/systemd/op-tak-gateway.service)
-and [docs/INTEGRATION.md](docs/INTEGRATION.md#run-it-as-a-service).
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph SiteA[Site A: own Wi-Fi, no link to B]
+    A1[ATAK phones] -- SA multicast 239.2.3.1:6969<br/>chat 224.10.10.1:17012 --- GA
+    A2[WinTAK / iTAK] -- TCP 8087 or TLS 8089 --- GA
+    GA[Gateway A]
+  end
+  subgraph SiteB[Site B]
+    GB[Gateway B]
+    GB --- B1[ATAK phones]
+    GB -- TLS client cert --- TS[TAK Server]
+  end
+  GA <-- Offline Protocol mesh<br/>MLS end-to-end encrypted<br/>multi-hop, store and forward --> GB
+```
+
+1. **Receive events.** The gateway accepts XML and TAK Protocol Version 1 frames from local multicast groups, connected clients and an optional TAK Server.
+2. **Apply forwarding rules.** The gateway checks event type, size, age and rate, suppresses duplicates by UID and time, and keeps the latest unsent position per user.
+3. **Deliver across the mesh.** The SDK encrypts each event for its destination gateway. Reliable events can wait for connectivity until they go stale or reach the configured `max_age`.
+4. **Distribute locally.** The receiving gateway forwards events to local multicast groups, clients and the configured TAK Server. It marks forwarded events to prevent loops and retains selected current events for new clients.
+
+Gateways discover peers using DNS-SD or configured endpoints. Peer announcements can identify additional gateways beyond the local network. See the [message flow](docs/ARCHITECTURE.md).
 
 ## Connect TAK clients
 
-Phones on the same Wi-Fi as the gateway need nothing: ATAK and iTAK send
-and receive SA multicast (239.2.3.1:6969) and All Chat Rooms
-(224.10.10.1:17012) by default, and so does the gateway.
+On a shared Wi-Fi network, ATAK, iTAK and the gateway use situational awareness multicast (`239.2.3.1:6969`) and All Chat Rooms (`224.10.10.1:17012`) by default.
 
-To connect a client over TCP instead (WinTAK on another network, a phone on
-USB tethering or a VPN, any client where multicast does not reach):
+When multicast is unavailable, configure a streaming connection.
 
 - ATAK: Settings, Network Preferences, TAK Servers, Add. Address: the
   gateway's IP. Port: `8087`. Protocol: TCP.
@@ -172,7 +176,7 @@ The endpoint offers TAK Protocol Version 1 to clients that ask for it
 
 ## Configuration summary
 
-One TOML file, every option optional. The ones you are most likely to set:
+Each gateway reads one TOML file. The table lists the principal deployment settings.
 
 | Option | Default | What it does |
 |--------|---------|--------------|
@@ -185,7 +189,7 @@ One TOML file, every option optional. The ones you are most likely to set:
 | `mesh.allowed_gateways` | `[]` | The only gateways accepted. Empty means any gateway that greets this one; `run` and `check-config` warn about that |
 | `mesh.gateway_expiry` | `30m` | Forget a learned gateway that has been silent this long |
 | `mesh.retry_max_delay` | `30s` | Longest pause between retries of an unacknowledged message. Raise it on slow multi-hop radio paths |
-| `multicast.interface` | system default | IPv4 address of the interface the phones are on |
+| `multicast.interface` | system default | IPv4 address of the client-facing interface |
 | `tcp.listen` | `0.0.0.0:8087` | Streaming endpoint for TAK clients |
 | `server.enabled` | `false` | Uplink to a TAK Server (TLS, client certificate or PKCS#12) |
 | `local.replay_to_new_clients` | `true` | Show a client that connects the newest SA per uid (`local.replay_types`) |
@@ -193,6 +197,53 @@ One TOML file, every option optional. The ones you are most likely to set:
 
 Every option, with defaults and examples: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 Check a file with `op-tak-gateway check-config -c gateway.toml`.
+
+## Security model
+
+- **Between gateways.** Every message is end-to-end encrypted by the
+  Offline Protocol SDK with MLS, and encryption is required: the gateway
+  refuses plaintext from the mesh and counts any it sees
+  (`received_unencrypted` in the status). Devices that relay a message in
+  between see only ciphertext and its routing metadata (sender and
+  recipient addresses, size, timing, and the expiry stamp, which travels in
+  the clear).
+- **Identity.** Each gateway has a self-certifying `off1...` address derived
+  from a key in `state_dir`, sealed on disk with the store key. Losing
+  `state_dir` gives the gateway a new address. Losing the store key makes
+  the old state unreadable. A gateway that greets another proves its
+  address through the SDK; addresses another gateway only mentions are
+  marked as unproved hints.
+- **Who can join.** By default any gateway that can reach yours over the
+  mesh and greets it is accepted as a peer, and receives your side's
+  forwarded traffic. For anything beyond a trial, set
+  `mesh.allowed_gateways` to the `off1...` addresses of your own gateways
+  (print each with `op-tak-gateway address`, or read `mesh.address` from
+  `/status` on a running one). Gateway messages from any other address are
+  then ignored and counted (`rejected_sender`), and nothing is sent to it.
+  The SDK still relays other devices' encrypted traffic, which it cannot
+  read. `run` and `check-config` print a warning while the list is empty.
+- **The peer set.** Only gateways that answered a hello (and the ones you
+  list) get events. Addresses that another gateway merely names get a
+  hello, never traffic, and at most 16 such hints are kept at a time, so a
+  hostile hello cannot make your gateway send your traffic to made-up
+  addresses or push real gateways out of the set.
+- **Input checks.** Every event, from the LAN, a client, the TAK Server or
+  another gateway, is checked when it is parsed: XML without entity
+  expansion, coordinates within range, finite numbers, sane times, and
+  nesting at most 32 levels deep. A bad event is dropped and counted
+  (`rx_bad`), and the connection it came on stays open.
+- **On the local network.** The TAK side has the security TAK has on a LAN:
+  SA multicast and the TCP endpoint are unauthenticated and unencrypted, as
+  they are between TAK clients today. Anyone who can reach port 8087 can
+  read and inject CoT. Use the TLS endpoint with `client_ca` to require
+  client certificates, bind `tcp.listen` to a specific interface, or turn it
+  off. The upstream TAK Server link uses TLS 1.2 or later with server
+  verification and your client certificate.
+- **Status endpoint.** `/status` and `/health` on `127.0.0.1:8088` report
+  addresses, peers and counters, never message content or keys. It has no
+  authentication, so keep it on loopback.
+- **No telemetry.** The gateway never turns on the SDK's telemetry. It
+  connects to nothing except the peers, relay and TAK Server you configure.
 
 ## Limits
 
@@ -282,54 +333,16 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
   transfer, and an Android companion app. See
   [docs/INTEGRATION.md](docs/INTEGRATION.md#what-comes-next).
 
-## Security model
-
-- **Between gateways.** Every message is end-to-end encrypted by the
-  Offline Protocol SDK with MLS, and encryption is required: the gateway
-  refuses plaintext from the mesh and counts any it sees
-  (`received_unencrypted` in the status). Devices that relay a message in
-  between see only ciphertext and its routing metadata (sender and
-  recipient addresses, size, timing, and the expiry stamp, which travels in
-  the clear).
-- **Identity.** Each gateway has a self-certifying `off1...` address derived
-  from a key in `state_dir`, sealed on disk with the store key. Losing
-  `state_dir` gives the gateway a new address. Losing the store key makes
-  the old state unreadable. A gateway that greets another proves its
-  address through the SDK; addresses another gateway only mentions are
-  marked as unproved hints.
-- **Who can join.** By default any gateway that can reach yours over the
-  mesh and greets it is accepted as a peer, and receives your side's
-  forwarded traffic. For anything beyond a trial, set
-  `mesh.allowed_gateways` to the `off1...` addresses of your own gateways
-  (print each with `op-tak-gateway address`, or read `mesh.address` from
-  `/status` on a running one). Gateway messages from any other address are
-  then ignored and counted (`rejected_sender`), and nothing is sent to it.
-  The SDK still relays other devices' encrypted traffic, which it cannot
-  read. `run` and `check-config` print a warning while the list is empty.
-- **The peer set.** Only gateways that answered a hello (and the ones you
-  list) get events. Addresses that another gateway merely names get a
-  hello, never traffic, and at most 16 such hints are kept at a time, so a
-  hostile hello cannot make your gateway send your traffic to made-up
-  addresses or push real gateways out of the set.
-- **Input checks.** Every event, from the LAN, a client, the TAK Server or
-  another gateway, is checked when it is parsed: XML without entity
-  expansion, coordinates within range, finite numbers, sane times, and
-  nesting at most 32 levels deep. A bad event is dropped and counted
-  (`rx_bad`), and the connection it came on stays open.
-- **On the local network.** The TAK side has the security TAK has on a LAN:
-  SA multicast and the TCP endpoint are unauthenticated and unencrypted, as
-  they are between TAK clients today. Anyone who can reach port 8087 can
-  read and inject CoT. Use the TLS endpoint with `client_ca` to require
-  client certificates, bind `tcp.listen` to a specific interface, or turn it
-  off. The upstream TAK Server link uses TLS 1.2 or later with server
-  verification and your client certificate.
-- **Status endpoint.** `/status` and `/health` on `127.0.0.1:8088` report
-  addresses, peers and counters, never message content or keys. It has no
-  authentication, so keep it on loopback.
-- **No telemetry.** The gateway never turns on the SDK's telemetry. It
-  connects to nothing except the peers, relay and TAK Server you configure.
-
 ## What is tested
+
+[![Network simulations on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/netsim.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/netsim.yml?query=branch%3Amain)
+[![Extended fuzz tests on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/fuzz-long.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/fuzz-long.yml?query=branch%3Amain)
+[![Soak on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/soak.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/soak.yml?query=branch%3Amain)
+
+CI exercises CoT parsing, two-gateway delivery, TAK interoperability, network outages and installation. Longer fuzz and soak runs check malformed traffic and sustained load.
+
+<details>
+<summary>Test scenarios, measurements and pass criteria</summary>
 
 Every item below runs in GitHub Actions on every push and pull request
 (workflows `ci` and `netsim`, jobs named in brackets), on every release
@@ -441,7 +454,7 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
   off, and replay of recent SA to clients that connect after a restart.
   [`load`] 50 clients on one gateway, 5 reading very slowly and 5 never
   reading (the normal ones get every event, 95th percentile under 10 s
-  asserted, 0.07 to 0.89 s measured; the deaf ones are disconnected); a flood of 20,000 positions for
+  asserted, 0.07 to 0.89 s measured; the gateway disconnects clients that never read); a flood of 20,000 positions for
   2,000 units plus 20,000 multicast datagrams (queue stays at its limit,
   memory grows 61 to 73 MB, a chat sent in the middle crosses in 1.9 to
   4.5 s); oversized events; a storm of 300 connections (the excess refused,
@@ -473,6 +486,8 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
   wheel in a fresh venv and with the binary
   (`packaging/release-quickstart.sh`). The same script was run by hand on
   macOS (Apple Silicon) against the release.
+
+</details>
 
 ## Not yet tested
 
@@ -506,27 +521,51 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
   hand during development; CI runs Linux only. Windows is not supported.
 - The container image on hosts other than the GitHub Linux runners.
 
-## Guides
+## Documentation
 
-- [docs/INTEGRATION.md](docs/INTEGRATION.md): deployment recipes (field
-  kit, command post uplink, vehicles, a relay-only mesh, TLS clients,
-  systemd, containers) and how to embed the gateway in your own product.
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every option.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): message flow, the mesh
-  envelope, dedup, rate limiting, failure handling.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): symptoms and fixes.
-- [docs/SDK-ASKS.md](docs/SDK-ASKS.md): what we asked the SDK team for, and
-  the workarounds in the meantime.
-- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md).
+| Guide | What it covers |
+|---|---|
+| [TAK clients](#connect-tak-clients) | Client connections and protocol negotiation |
+| [Integration](docs/INTEGRATION.md) | TAK clients, TAK Server, TLS, containers and systemd |
+| [Configuration](docs/CONFIGURATION.md) | CoT filters, replay settings and rate limits |
+| [Architecture](docs/ARCHITECTURE.md) | Event flow, the mesh envelope and duplicate suppression |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
+| [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
+| [Example configurations](examples/configs) | Reference configurations for evaluation and deployment |
+| [Security model](#security-model) | Peer identity, trust and network exposure |
+| [Test results](#what-is-tested) | CI coverage, [limits](#limits) and [untested scenarios](#not-yet-tested) |
+| [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-tak/releases) |
+
+## Integration and support
+
+- **Deployment planning** — Review the [integration guide](docs/INTEGRATION.md), [security model](#security-model) and [operating limits](#limits).
+- **Technical issues** — Use [GitHub Issues](https://github.com/Offline-Protocol/offline-protocol-tak/issues) to report a reproducible problem. Include the adapter version, platform and sanitized configuration.
+- **Security reports** — Request a private reporting channel through [Offline Protocol](https://offlineprotocol.com). Keep credentials, network details and operational logs out of issue reports.
+- **Commercial licensing** — Contact [legal@offlineprotocol.com](mailto:legal@offlineprotocol.com) with the intended deployment and distribution model.
+
+## Development
+
+Run these checks from the repository root in the virtual environment from [Building the Gateway](#building-the-gateway).
+
+```bash
+ruff check src tests
+pytest tests/unit
+pytest tests/e2e
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test setup and pull request guidelines.
 
 ## License
 
-Copyright Offline Protocol, Inc. Licensed under the GNU Affero General
-Public License v3.0 only ([LICENSE](LICENSE)), the same as the Offline
-Protocol SDK it is built on. If you cannot meet the AGPL's terms (for
-example, you want to ship it inside a closed-source product or offer it as
-a network service without publishing your changes), a commercial license
-is available from Offline Protocol: https://offlineprotocol.com
+Copyright © Offline Protocol, Inc.
+
+The gateway is **dual-licensed**.
+
+- **GNU Affero General Public License v3.0 only** — See [LICENSE](LICENSE) for the AGPL-3.0-only terms.
+- **Commercial license** — Contact [Offline Protocol, Inc.](mailto:legal@offlineprotocol.com) for terms covering this gateway.
+
+The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk#license) has its own licensing and
+[trademark guidance](https://github.com/Offline-Protocol/offline-protocol-sdk/blob/main/TRADEMARKS.md).
 
 TAK, ATAK, iTAK and WinTAK are names of the TAK Product Center's software.
 This project is not affiliated with or endorsed by the TAK Product Center.

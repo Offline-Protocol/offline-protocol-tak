@@ -194,7 +194,7 @@ whole default list, so copy the defaults you want to keep.
 | `mode` | `"reliable"` | `"reliable"`: every event is delivered, with store and forward. `"latest"`: only the newest event per uid matters; a newer one replaces an older one that is waiting, and positions use the non-stored send on direct links |
 | `priority` | `"medium"` | `low`, `medium`, `high` or `critical`. Higher priority goes first when the link is busy, and is passed to the SDK as the message priority |
 | `min_interval` | `0` | `latest` mode: at most one event per uid per interval |
-| `max_age` | `"1h"` | How long the mesh keeps trying to deliver, never past the event's own stale time. At least `"2s"` |
+| `max_age` | `"1h"` | Time from the first send attempt through all retries, limited by the event's stale time. At least `"2s"` |
 | `rate` | `0` | Events per second for this rule across all uids (`0` = no limit). Excess events wait (positions coalesce while waiting) |
 | `burst` | `10` | Events that may go at once before `rate` applies |
 

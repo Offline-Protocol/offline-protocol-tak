@@ -483,6 +483,9 @@ async def test_store_and_forward_while_the_far_gateway_is_down_and_superseded_po
         ca = await TakClient.connect(a.tcp.port)
         chat = vector("geochat-all.xml", uid="GeoChat.A.All Chat Rooms.while-down")
         p1 = vector("pli-atak.xml", uid="QUEUED-MOVER")
+        # This vector normally expires in 27 s. Give it the configured five
+        # minutes so it remains replayable through the 60 s recovery window.
+        p1 = replace(p1, stale_ms=p1.time_ms + 300_000)
         ca.send(chat)
         ca.send(p1)
         stats = a.mesh.stats
@@ -514,6 +517,8 @@ async def test_store_and_forward_while_the_far_gateway_is_down_and_superseded_po
         await asyncio.sleep(2)
         assert (p1.uid, p1.time_ms) not in seen, seen  # withdrawn, never delivered
         assert sorted(seen) == sorted([(chat.uid, chat.time_ms), (p1.uid, p2.time_ms)]), seen
+        assert p2.uid in b.replay, (b.policy.counters, list(b.replay))
+        assert b.replay[p2.uid].time_ms == p2.time_ms
         cb = await TakClient.connect(b.tcp.port)
         await cb.wait_for(lambda x: x.uid == chat.uid, 10)
         got = await cb.wait_for(lambda x: x.uid == p1.uid, 10)
@@ -563,3 +568,31 @@ async def test_queued_chat_survives_a_restart_of_the_sending_gateway(tmp_path):
     finally:
         await a.stop()
         await b.stop()
+
+
+@pytest.mark.parametrize("command", ["run", "address"])
+async def test_partial_start_releases_store(command, tmp_path, monkeypatch):
+    from offline_protocol_sdk import ProtocolManager
+
+    from op_tak.cli import _address
+    from op_tak.config import from_dict
+    from op_tak.gateway import Gateway
+
+    cfg = from_dict({"gateway": {"name": "failed-start", "store_key_env": "", "state_dir": str(tmp_path)}})
+    original = ProtocolManager.start
+    managers = []
+
+    async def fail_after_start(manager):
+        await original(manager)
+        managers.append(manager)  # Keep the manager alive while the next one opens the same store.
+        raise RuntimeError("simulated startup failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(ProtocolManager, "start", fail_after_start)
+        with pytest.raises(RuntimeError, match="simulated startup failure"):
+            if command == "run":
+                await Gateway(cfg).start()
+            else:
+                await _address(cfg)
+    assert managers
+    assert await _address(cfg) == 0

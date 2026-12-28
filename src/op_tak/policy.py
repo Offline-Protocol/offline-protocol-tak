@@ -55,7 +55,10 @@ class DedupCache:
     def add(self, key: tuple[str, int], ttl_s: float | None = None) -> None:
         now = self._clock()
         k = digest(key)
-        self._seen[k] = now + max(self._window, ttl_s or 0.0)
+        # A later sighting (e.g. an echo from TAK Server) must never
+        # shorten a deadline already set from the event's stale time.
+        expires = now + max(self._window, ttl_s or 0.0)
+        self._seen[k] = max(expires, self._seen.get(k, expires))
         self._seen.move_to_end(k)
         self._prune(now)
 
@@ -172,7 +175,7 @@ class Policy:
             return self._count(Verdict(False, "addressed"), "to_mesh")
         if event.crossed_gateway() and not self.cfg.forward.forward_foreign_gateway_traffic:
             # Still remember it, so the copy that arrives over the mesh is a duplicate.
-            self.dedup.add(event.dedup_key)
+            self.note_emitted(event)
             return self._count(Verdict(False, "already_bridged"), "to_mesh")
         return self._count(self._common(event, "to_mesh"), "to_mesh")
 

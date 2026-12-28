@@ -217,6 +217,15 @@ class Gateway:
         return self.uid or "op-tak-gateway"
 
     async def start(self) -> None:
+        try:
+            await self._start()
+        except BaseException:
+            # Later listeners can fail after the mesh has locked its stores
+            # and the earlier listeners have bound their ports.
+            await self.stop()
+            raise
+
+    async def _start(self) -> None:
         self.started_at = time.time()
         if self._mesh is None:
             from .mesh import SdkMesh
@@ -269,13 +278,15 @@ class Gateway:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
-        self._save_replay()
         for part in (self.status_server, self.server, self.tls, self.tcp, self.multicast):
             if part is not None:
                 with contextlib.suppress(Exception):
                     await part.stop()
-        if self._mesh is not None:
-            await self._mesh.stop()
+        try:
+            if self._mesh is not None:
+                await self._mesh.stop()
+        finally:
+            self._save_replay()
 
     # -- TAK side in ---------------------------------------------------------
 
@@ -384,8 +395,18 @@ class Gateway:
             if self._replay_dirty:
                 events = list(self.replay.values())
                 self._replay_dirty = False
+                # Cancelling a task cannot stop its worker thread. Join the
+                # write before stop() replaces the file with a newer snapshot.
+                write = asyncio.create_task(asyncio.to_thread(self._replay_store.save, events))
                 try:
-                    await asyncio.to_thread(self._replay_store.save, events)
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    try:
+                        await write
+                    except Exception:
+                        self._replay_dirty = True
+                        logger.exception("replay cache write failed during shutdown")
+                    raise
                 except Exception as exc:
                     self._replay_dirty = True
                     logger.warning("could not save the replay cache: %s", exc)

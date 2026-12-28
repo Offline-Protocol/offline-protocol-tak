@@ -407,3 +407,60 @@ def test_multicast_echo_filter_needs_our_port_and_our_bytes():
     # Another host that happens to use the same source port is heard.
     assert not m._is_own_echo(b"their datagram", ("10.0.0.9", 40000))
     assert not m._is_own_echo(b"our datagram", ("10.0.0.9", 40001))
+
+
+async def test_stop_serializes_final_save_after_inflight_snapshot(monkeypatch):
+    import threading
+
+    monkeypatch.setattr("op_tak.gateway.REPLAY_SAVE_S", 0.001)
+    gateway = Gateway(cfg("g"), FakeMesh(FakeBus(), "off1g"))
+    writing, release = threading.Event(), threading.Event()
+    finished = threading.Event()
+    writes = []
+
+    class Store:
+        def save(self, events):
+            if len(events) == 1:
+                writing.set()
+                release.wait(timeout=3)
+            writes.append(len(events))
+            if len(events) == 1:
+                finished.set()
+
+    gateway._replay_store = Store()
+    gateway._remember_for_replay(vector("pli-atak.xml", uid="one"))
+    gateway._tasks.append(asyncio.create_task(gateway._replay_saver()))
+    try:
+        assert await asyncio.to_thread(writing.wait, 2)
+        gateway._remember_for_replay(vector("pli-atak.xml", uid="two"))
+        asyncio.get_running_loop().call_later(0.05, release.set)
+        await gateway.stop()
+        assert await asyncio.to_thread(finished.wait, 2)
+        assert writes == [1, 2]
+    finally:
+        release.set()
+
+
+async def test_failed_start_releases_listener_mesh_and_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from op_tak.status import StatusServer
+
+    mesh = FakeMesh(FakeBus(), "off1aaaaaaaaaaaaaaaa")
+    mesh.stop = AsyncMock()
+    gateway = Gateway(cfg("partial", gateway={"status_listen": "127.0.0.1:0"}), mesh)
+
+    async def fail_status(self):
+        raise OSError("cannot start status")
+
+    monkeypatch.setattr(StatusServer, "start", fail_status)
+    try:
+        with pytest.raises(OSError, match="cannot start status"):
+            await gateway.start()
+        assert gateway.tcp.port
+        async with await asyncio.start_server(lambda *_: None, "127.0.0.1", gateway.tcp.port):
+            pass
+        assert not gateway._tasks
+        mesh.stop.assert_awaited_once()
+    finally:
+        await gateway.stop()
