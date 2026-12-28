@@ -17,7 +17,9 @@ every item in "Before public distribution" is done.
 2. `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` section. The release
    workflow uses that section as the release notes and fails without it.
 3. `pyproject.toml` and `src/op_tak/__init__.py` carry the same version.
-4. README "What is tested" and "Not yet tested" match what CI runs now.
+4. Check the README release and SDK badges, download links and package
+   examples against this release. Confirm that "What is tested" and
+   "Not yet tested" match what CI runs now.
 5. Tag and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
 6. The `release` workflow builds the wheel, the sdist and both Linux
    binaries, runs the selftest and the quickstart on each, writes

@@ -1,37 +1,32 @@
-# offline-protocol-tak
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-white.png">
+    <img src="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-black.png" width="120" alt="Offline Protocol logo">
+  </picture>
+</p>
 
-When TAK users are split across places with no shared network, their
-devices stop seeing each other: positions freeze, chat stops, markers drawn
-on one side never appear on the other. This gateway fixes that. Put one on
-each side, give them any link the Offline Protocol mesh can use (a LAN, a
-point-to-point radio's Ethernet port, a chain of other mesh devices, and
-optionally Bluetooth LE or an internet relay when one exists), and ATAK,
-iTAK, WinTAK and TAK Server on each side see the other side's
-Cursor-on-Target traffic.
+# Offline Protocol TAK Gateway
 
-No plugin is needed on the TAK devices. The gateway speaks to them the way
-they already talk to each other: SA multicast on the local Wi-Fi, a TCP or
-TLS streaming endpoint they can add as a server, and an optional uplink to a
-TAK Server.
+> Share positions, chat and map markers across separate TAK networks, even when the link comes and goes.
 
-It is for teams that run TAK where connectivity comes and goes: field
-teams on separate Wi-Fi islands, vehicles that drive in and out of range, a
-command post that needs the field picture on its TAK Server, and integrators
-who build kits or appliances around TAK.
+[![CI on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml?query=branch%3Amain)
+[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-0969da.svg)](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2)
+[![SDK 0.36.0](https://img.shields.io/badge/SDK-0.36.0-036672.svg)](https://github.com/Offline-Protocol/offline-protocol-sdk/releases/tag/v0.36.0)
+[![license AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](#license)
+[![platforms Linux | macOS](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey.svg)](#install)
 
-## Contents
+[**Quickstart**](#quickstart-about-10-minutes) · [Install](#install) · [Configuration](#configuration-summary) · [Examples](examples/configs) · [Security](#security-model) · [Limits](#limits) · [Tests](#what-is-tested) · [Guides](#guides)
 
-- [How it works](#how-it-works)
-- [Quickstart (about 10 minutes)](#quickstart-about-10-minutes)
-- [Install](#install)
-- [Connect TAK clients](#connect-tak-clients)
-- [Configuration summary](#configuration-summary)
-- [Limits](#limits)
-- [Security model](#security-model)
-- [What is tested](#what-is-tested)
-- [Not yet tested](#not-yet-tested)
-- [Guides](#guides)
-- [License](#license)
+## Features
+
+Run `op-tak-gateway` on each network. ATAK, iTAK and WinTAK clients keep
+their existing connections. The gateways exchange Cursor-on-Target (CoT)
+events over the [Offline Protocol mesh](https://github.com/Offline-Protocol/offline-protocol-sdk).
+No client plugin is required.
+
+- **Connect existing clients.** Use local multicast, TCP, TLS or a TAK Server uplink. The gateway reads XML and TAK Protocol Version 1.
+- **Choose what crosses.** Set the event types, rates and lifetimes for each network.
+- **Catch up after a gap.** Queue chat and markers while disconnected and replace unsent positions with newer ones. Late clients can receive recent, unexpired events.
 
 ## How it works
 
@@ -75,10 +70,10 @@ endpoints, and learn gateways further away from each other's greetings.
 
 ## Quickstart (about 10 minutes)
 
-Two gateways on one computer, joined only by the mesh, with a test client
-on each side. Linux or macOS with Python 3.11 or later, and the GitHub CLI
-(`gh`) signed in with access to this repository, because releases are
-private for now.
+Run two gateways and two test clients on one computer. The gateways
+communicate only over the mesh. Use Python 3.11 or later on Linux or
+Apple Silicon macOS and sign in to the GitHub CLI (`gh`) with an account
+that can read the [private release](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2).
 
 ```bash
 # 1. Download the wheel from the release and install it
@@ -94,8 +89,10 @@ mkdir -p ~/op-tak-lab && cd ~/op-tak-lab
 op-tak-gateway example lab-loopback-a > lab-a.toml
 op-tak-gateway example lab-loopback-b > lab-b.toml
 op-tak-gateway run -c lab-a.toml        # terminal 1
-op-tak-gateway run -c lab-b.toml        # terminal 2 (cd ~/op-tak-lab first)
+op-tak-gateway run -c lab-b.toml        # terminal 2
 ```
+
+In each new terminal, run `source ~/op-tak/bin/activate` and `cd ~/op-tak-lab` first.
 
 The example configs ship inside the wheel and the binary
 (`op-tak-gateway example` lists them), and are also in
@@ -134,13 +131,12 @@ recipes in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 | Option | When to use it | How |
 |--------|----------------|-----|
 | Standalone binary | A Linux box (x86_64 or arm64, glibc 2.35 or later) with no Python to manage | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
-| Python wheel | Any Linux or macOS host with Python 3.11+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
+| Python wheel | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
 | Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` so multicast reaches the phones' Wi-Fi |
 | From source | Development | `pip install -e '.[dev]'` |
 
-Releases are attached to this repository's GitHub Releases, which are
-private: you need read access to the repository, and `gh auth login` (or
-the Releases page in a browser). Check downloads against `SHA256SUMS` from
+Downloads are available from [GitHub Releases](https://github.com/Offline-Protocol/offline-protocol-tak/releases).
+You need repository access and either `gh auth login` or a signed-in browser. Check downloads against `SHA256SUMS` from
 the same release (`sha256sum -c SHA256SUMS --ignore-missing`). Nothing is
 published to PyPI or a container registry yet.
 
@@ -331,6 +327,10 @@ Check a file with `op-tak-gateway check-config -c gateway.toml`.
 
 ## What is tested
 
+[![Network simulations on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/netsim.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/netsim.yml?query=branch%3Amain)
+[![Extended fuzz tests on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/fuzz-long.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/fuzz-long.yml?query=branch%3Amain)
+[![Soak on main](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/soak.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/soak.yml?query=branch%3Amain)
+
 Every item below runs in GitHub Actions on every push and pull request
 (workflows `ci` and `netsim`, jobs named in brackets), on every release
 build (workflows `build` and `release`), or where marked, in the long
@@ -508,25 +508,32 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
 
 ## Guides
 
-- [docs/INTEGRATION.md](docs/INTEGRATION.md): deployment recipes (field
-  kit, command post uplink, vehicles, a relay-only mesh, TLS clients,
-  systemd, containers) and how to embed the gateway in your own product.
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every option.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): message flow, the mesh
-  envelope, dedup, rate limiting, failure handling.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): symptoms and fixes.
-- [docs/SDK-ASKS.md](docs/SDK-ASKS.md): what we asked the SDK team for, and
-  the workarounds in the meantime.
-- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md).
+| Guide | What it covers |
+|---|---|
+| [TAK clients](#connect-tak-clients) | Client connections and protocol negotiation |
+| [Integration](docs/INTEGRATION.md) | TAK clients, TAK Server, TLS, containers and systemd |
+| [Configuration](docs/CONFIGURATION.md) | CoT filters, replay settings and rate limits |
+| [Architecture](docs/ARCHITECTURE.md) | Event flow, the mesh envelope and duplicate suppression |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
+| [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
+
+## Development and support
+
+- Start with [CONTRIBUTING.md](CONTRIBUTING.md) to build `op-tak-gateway` and run the tests.
+- Compare the [changelog](CHANGELOG.md) with the [release downloads](https://github.com/Offline-Protocol/offline-protocol-tak/releases). Repository access is required.
+- Use [repository issues](https://github.com/Offline-Protocol/offline-protocol-tak/issues) for bugs and feature requests. Report security concerns privately through [Offline Protocol](https://offlineprotocol.com).
+- For general SDK questions, visit the [SDK community](https://github.com/Offline-Protocol/offline-protocol-sdk#community). Keep private configurations, logs and credentials out of public channels.
 
 ## License
 
-Copyright Offline Protocol, Inc. Licensed under the GNU Affero General
-Public License v3.0 only ([LICENSE](LICENSE)), the same as the Offline
-Protocol SDK it is built on. If you cannot meet the AGPL's terms (for
-example, you want to ship it inside a closed-source product or offer it as
-a network service without publishing your changes), a commercial license
-is available from Offline Protocol: https://offlineprotocol.com
+Copyright © Offline Protocol, Inc.
+
+This adapter is available under the **GNU Affero General Public License v3.0 only**
+([`AGPL-3.0-only`](LICENSE)). For a commercial license covering this adapter,
+contact [Offline Protocol](mailto:legal@offlineprotocol.com).
+
+The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk#license) has its own licensing and
+[trademark guidance](https://github.com/Offline-Protocol/offline-protocol-sdk/blob/main/TRADEMARKS.md).
 
 TAK, ATAK, iTAK and WinTAK are names of the TAK Product Center's software.
 This project is not affiliated with or endorsed by the TAK Product Center.
