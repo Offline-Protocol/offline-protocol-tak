@@ -277,7 +277,7 @@ not run in CI):
 
 ```bash
 sudo python3 -m venv /opt/op-tak
-sudo /opt/op-tak/bin/pip install offline_protocol_tak-0.1.2-py3-none-any.whl
+sudo /opt/op-tak/bin/pip install offline-protocol-tak==0.1.2
 sudo ln -s /opt/op-tak/bin/op-tak-gateway /usr/local/bin/op-tak-gateway
 ```
 
