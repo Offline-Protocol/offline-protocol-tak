@@ -11,6 +11,7 @@
 
 [![CI](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml?query=branch%3Amain)
 [![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2)
+[![PyPI offline-protocol-tak](https://img.shields.io/pypi/v/offline-protocol-tak.svg?logo=pypi&label=PyPI)](https://pypi.org/project/offline-protocol-tak/)
 [![Python SDK v0.36.0](https://img.shields.io/badge/Python%20SDK-v0.36.0-orange.svg?logo=pypi)](https://pypi.org/project/offline-protocol-sdk/0.36.0/)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only%20or%20Commercial-blue.svg)](#license)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey.svg)](#install)
@@ -50,14 +51,14 @@ Evaluate the gateway with two isolated networks. Verify which event types cross 
 | Option | When to use it | How |
 |--------|----------------|-----|
 | Standalone binary | Linux x86_64 or arm64 with glibc 2.35 or later. No separate Python installation required | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
-| Python wheel | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'`, then `pip install offline_protocol_tak-0.1.2-py3-none-any.whl` (pulls `offline-protocol-sdk` 0.36.0 from PyPI) |
+| Python package ([PyPI](https://pypi.org/project/offline-protocol-tak/)) | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `pip install offline-protocol-tak==0.1.2` (pulls `offline-protocol-sdk` 0.36.0) |
 | Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` for multicast access to the client network |
 | [From source](#building-the-gateway) | Development | `pip install -e '.[dev]'` |
 
-Downloads are available from [GitHub Releases](https://github.com/Offline-Protocol/offline-protocol-tak/releases).
-You need repository access and either `gh auth login` or a signed-in browser. Check downloads against `SHA256SUMS` from
-the same release (`sha256sum -c SHA256SUMS --ignore-missing`). Nothing is
-published to PyPI or a container registry yet.
+The binary, wheel and sdist are on [GitHub Releases](https://github.com/Offline-Protocol/offline-protocol-tak/releases);
+PyPI serves the same wheel and sdist. Check release downloads against `SHA256SUMS` from
+the same release (`sha256sum -c SHA256SUMS --ignore-missing`). No container
+image is published to a registry yet; build it from `docker/Dockerfile`.
 
 The SDK's Linux wheels need glibc 2.34 or later (Debian 12, Ubuntu 22.04,
 Raspberry Pi OS bookworm and newer). There is no wheel for musl (Alpine).
@@ -70,14 +71,12 @@ and [docs/INTEGRATION.md](docs/INTEGRATION.md#run-it-as-a-service).
 
 **Local evaluation · 10 minutes.** Verify that a position and a chat message cross between two gateways on one computer. The gateways
 communicate only over the mesh. Use Python 3.11 or later on Linux or
-Apple Silicon macOS and sign in to the GitHub CLI (`gh`) with an account
-that can read the [private release](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2).
+Apple Silicon macOS.
 
 ```bash
-# 1. Download the wheel from the release and install it
-gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p '*.whl'
+# 1. Install from PyPI
 python3 -m venv ~/op-tak && . ~/op-tak/bin/activate
-pip install offline_protocol_tak-0.1.2-py3-none-any.whl
+pip install offline-protocol-tak==0.1.2
 
 # 2. Check the install: two gateways in one process pass a position and a chat
 op-tak-gateway selftest
