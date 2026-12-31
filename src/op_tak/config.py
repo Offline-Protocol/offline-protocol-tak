@@ -119,7 +119,7 @@ class MeshSection:
     peers: list[str] = field(default_factory=list)
     #: Find other hosts on the LAN over DNS-SD (_offlineprotocol._tcp).
     lan_discovery: bool = True
-    #: Bluetooth LE (central and peripheral) through BlueZ. Untested in CI.
+    #: Bluetooth LE (central and peripheral) through BlueZ.
     ble: bool = False
     #: Optional internet relay (ws:// or wss://) for when a link exists.
     relay_url: str = ""

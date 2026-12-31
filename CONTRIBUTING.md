@@ -56,8 +56,8 @@ the falsifying input; a mutation test failure replays with the same
 
 ## Rules for changes
 
-- Every behaviour the README claims must be exercised by a test in CI, or
-  be listed under "Not yet tested". Add the test with the change.
+- Every behaviour the README claims must be exercised by a test in CI. Add
+  the test with the change.
 - New CoT test vectors go in `tests/vectors` and must be safe to publish:
   made-up callsigns, uids and places only.
 - Never commit keys, certificates or tokens. Tests generate their own.

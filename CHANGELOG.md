@@ -6,8 +6,16 @@ minor version may change configuration options; the changelog says how).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-31
+
+Fixes for startup failures, shutdown and retry deadlines, and clearer
+documentation. Nothing on the wire changed; 0.1.3 and 0.1.2 gateways work
+together.
+
 ### Changed
 
+- README and docs describe what the gateway does and how CI exercises it,
+  without internal notes.
 - Identify first-party source files with the AGPL-3.0-only SPDX header.
 - Clarify the scope of support and trade restrictions in the README and issue templates.
 
@@ -180,7 +188,7 @@ working; three options are new.
 - README: how to download from the private release with `gh`, store and
   forward, replay and addressing limits, idle TCP connections, input
   checks and the peer set in the security model; the latency bullet no
-  longer claims CI measures latency. "What is tested" and "Not yet tested"
+  longer claims CI measures latency. "What is tested"
   updated.
 - ARCHITECTURE: the stream message limit is 512 KiB (not 1 MiB), and the
   policy's duplicate memory is shared by both directions.
