@@ -1,6 +1,6 @@
 # On a v* tag: run the same build, then publish a GitHub Release in this
 # (private) repository with the artifacts. Nothing is pushed to any public
-# registry; see docs/RELEASE-CHECKLIST.md.
+# registry.
 name: release
 
 on:

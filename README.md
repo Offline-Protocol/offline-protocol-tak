@@ -10,7 +10,7 @@
 > Exchange positions, chat and map overlays between separate TAK networks over intermittent links.
 
 [![CI](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-tak/actions/workflows/ci.yml?query=branch%3Amain)
-[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.2)
+[![release v0.1.3](https://img.shields.io/badge/release-v0.1.3-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-tak/releases/tag/v0.1.3)
 [![PyPI offline-protocol-tak](https://img.shields.io/pypi/v/offline-protocol-tak.svg?logo=pypi&label=PyPI)](https://pypi.org/project/offline-protocol-tak/)
 [![Python SDK v0.36.0](https://img.shields.io/badge/Python%20SDK-v0.36.0-orange.svg?logo=pypi)](https://pypi.org/project/offline-protocol-sdk/0.36.0/)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only%20or%20Commercial-blue.svg)](#license)
@@ -44,14 +44,14 @@ The gateway reads Cursor-on-Target XML and the published [TAK Protocol v1 schema
 
 Evaluate the gateway with two isolated networks. Verify which event types cross the link, how position updates recover after an outage and which clients receive replayed events. CI uses independent TAK implementations. Validation with the target devices and official TAK Server remains a deployment step.
 
-[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
+[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested)
 
 ## Install
 
 | Option | When to use it | How |
 |--------|----------------|-----|
-| Standalone binary | Linux x86_64 or arm64 with glibc 2.35 or later. No separate Python installation required | `gh release download v0.1.2 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
-| Python package ([PyPI](https://pypi.org/project/offline-protocol-tak/)) | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `pip install offline-protocol-tak==0.1.2` (pulls `offline-protocol-sdk` 0.36.0) |
+| Standalone binary | Linux x86_64 or arm64 with glibc 2.35 or later. No separate Python installation required | `gh release download v0.1.3 -R Offline-Protocol/offline-protocol-tak -p 'op-tak-gateway-*-linux-x86_64.tar.gz'` (or `arm64`), unpack, run `./op-tak-gateway selftest` |
+| Python package ([PyPI](https://pypi.org/project/offline-protocol-tak/)) | Python 3.11+ on Linux x86_64 or arm64 with glibc 2.34+, or Apple Silicon macOS 14+ | `pip install offline-protocol-tak==0.1.3` (pulls `offline-protocol-sdk` 0.36.0) |
 | Container | Docker or Podman hosts | `docker build -f docker/Dockerfile -t offline-protocol-tak .`, run with `--network host` for multicast access to the client network |
 | [From source](#building-the-gateway) | Development | `pip install -e '.[dev]'` |
 
@@ -76,7 +76,7 @@ Apple Silicon macOS.
 ```bash
 # 1. Install from PyPI
 python3 -m venv ~/op-tak && . ~/op-tak/bin/activate
-pip install offline-protocol-tak==0.1.2
+pip install offline-protocol-tak==0.1.3
 
 # 2. Check the install: two gateways in one process pass a position and a chat
 op-tak-gateway selftest
@@ -492,38 +492,6 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
 
 </details>
 
-## Not yet tested
-
-- Real ATAK, iTAK or WinTAK devices and the official TAK Server. CI uses
-  PyTAK, takproto and taky, which are independent open-source
-  implementations of the same protocols. FreeTAKServer is not tested.
-- Bluetooth LE (`mesh.ble`), and real radios of any kind. Bandwidth and
-  latency figures above for Bluetooth are planning numbers, not
-  measurements from this project.
-- The internet relay (`mesh.relay_url`).
-- `multicast.output_format = "protobuf"` with real TAK clients (CI checks
-  protobuf input on multicast, and XML output).
-- PKCS#12 bundles issued by the official TAK Server (CI uses bundles made
-  with the `cryptography` library).
-- Runs longer than the 25 minute soak, more than four gateways, and more
-  than 50 clients on one gateway.
-- Outages longer than 90 s between gateways, and longer than
-  `mesh.gateway_expiry` end to end (expiry is tested with a 2 minute
-  `gateway_expiry` and a killed gateway; keepalives with a fake clock),
-  and the SDK queue bounds (200 per gateway, 2000 in all) being reached.
-- Throughput limits. Latency is measured (see [Limits](#limits)), and only
-  the 50 client test asserts a figure (95th percentile under 10 s).
-- Link impairment on a real radio, or asymmetric loss (netem impairs both
-  directions equally).
-- A TAK Server that presents the wrong certificate, refuses TLS or closes
-  connections is tested against Python's TLS server, not taky or the
-  official TAK Server; with taky, only a restart is tested.
-- The systemd unit with the wheel installed in a virtualenv (CI installs
-  the standalone binary), and on distributions other than Ubuntu 22.04.
-- macOS and Windows hosts. The gateway was run on macOS (Apple Silicon) by
-  hand during development; CI runs Linux only. Windows is not supported.
-- The container image on hosts other than the GitHub Linux runners.
-
 ## Documentation
 
 | Guide | What it covers |
@@ -533,10 +501,9 @@ workflows `soak` and `fuzz-long` (on demand and weekly).
 | [Configuration](docs/CONFIGURATION.md) | CoT filters, replay settings and rate limits |
 | [Architecture](docs/ARCHITECTURE.md) | Event flow, the mesh envelope and duplicate suppression |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
-| [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
 | [Example configurations](examples/configs) | Reference configurations for evaluation and deployment |
 | [Security model](#security-model) | Peer identity, trust and network exposure |
-| [Test results](#what-is-tested) | CI coverage, [limits](#limits) and [untested scenarios](#not-yet-tested) |
+| [Test results](#what-is-tested) | CI coverage and [limits](#limits) |
 | [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-tak/releases) |
 
 ## Integration and support

@@ -210,8 +210,7 @@ Every gateway sends each event straight to every other gateway it knows.
 Events are not relayed gateway to gateway; the SDK does the multi-hop
 part. That keeps loop prevention simple (one flow tag per crossing) and
 means one gateway going down does not cut off the others, but it costs one
-message per gateway pair. Up to about ten gateways this is fine; beyond
-that see [SDK-ASKS.md](SDK-ASKS.md).
+message per gateway pair. Up to about ten gateways this is fine.
 
 ## Duplicates and loops
 

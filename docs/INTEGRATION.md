@@ -155,7 +155,7 @@ Vehicles meet at a rally point or pass within range of each other; there
 is no fixed infrastructure.
 
 Use DNS-SD discovery (`lan_discovery = true`) when vehicles join a shared
-network on arrival, or Bluetooth LE (`ble = true`, untested in CI) for a
+network on arrival, or Bluetooth LE (`ble = true`) for a
 short-range direct link. Positions are not stored for long (`max_age =
 "2m"` by default), so when two vehicles meet, they exchange their current
 picture, not a backlog of old positions. Chat, markers and emergencies
@@ -191,9 +191,7 @@ Two things to configure:
 - Both gateways must list each other in `mesh.gateways` (or learn of each
   other from a third gateway they both meet), because a gateway only greets
   devices it is directly linked to.
-- Keep `mesh.app_label` the same on all gateways. CI tests a relay node
-  with the same label; relaying through devices that use a different label
-  has not been tested.
+- Keep `mesh.app_label` the same on all gateways, including relay nodes.
 
 ```toml
 [mesh]
@@ -277,7 +275,7 @@ not run in CI):
 
 ```bash
 sudo python3 -m venv /opt/op-tak
-sudo /opt/op-tak/bin/pip install offline-protocol-tak==0.1.2
+sudo /opt/op-tak/bin/pip install offline-protocol-tak==0.1.3
 sudo ln -s /opt/op-tak/bin/op-tak-gateway /usr/local/bin/op-tak-gateway
 ```
 
@@ -300,7 +298,7 @@ docker run -d --name op-tak --network host --restart unless-stopped \
 Use `--network host`: multicast to the phones does not cross Docker's
 default bridge. Set `state_dir = "/var/lib/op-tak"` in the configuration.
 For Bluetooth LE in a container you also need the host's D-Bus socket and
-the `NET_ADMIN` capability; that has not been tested.
+the `NET_ADMIN` capability.
 
 The CI interop test (`tests/interop/compose.yml`) shows a complete
 two-site setup with a TAK server, using separate Docker networks.

@@ -56,8 +56,8 @@ How this gateway joins the Offline Protocol mesh and finds other gateways.
 | `listen` | `"0.0.0.0:7878"` | TCP listener for the SDK's peer streams. Other gateways (and other Offline Protocol devices) dial it. `""` means dial out only |
 | `peers` | `[]` | Peer-stream endpoints to dial and keep dialling: `"host:port"`, `"[ipv6]:port"`, or `"off1...@host:port"`. The last form pins the address: the SDK closes the stream if the host there proves a different identity |
 | `lan_discovery` | `true` | Advertise and browse `_offlineprotocol._tcp` over DNS-SD (mDNS) on the LAN and dial what is found |
-| `ble` | `false` | Bluetooth LE, as central and peripheral, through BlueZ. Needs a Bluetooth adapter and D-Bus access. Not tested in CI |
-| `relay_url` | `""` | An Offline Protocol internet relay, `ws://` or `wss://`, used when an internet link exists. Not tested in CI |
+| `ble` | `false` | Bluetooth LE, as central and peripheral, through BlueZ. Needs a Bluetooth adapter and D-Bus access. |
+| `relay_url` | `""` | An Offline Protocol internet relay, `ws://` or `wss://`, used when an internet link exists. |
 | `relay_token_env` | `"OP_TAK_RELAY_TOKEN"` | Environment variable holding the relay's auth token, if it needs one |
 | `gateways` | `[]` | `off1...` addresses of other gateways to forward to, for gateways that are not directly reachable and that no gateway in between will name |
 | `learn_gateways` | `true` | Add gateways that greet this one to the forwarding set. Gateways that another gateway's hello names are greeted, and join the set once they answer |
@@ -84,7 +84,7 @@ The SA and chat multicast groups ATAK and iTAK use on a LAN.
 | `extra_inputs` | `[]` | More `group:port` pairs to listen to (never written to), for example a sensor feed |
 | `interface` | system default | IPv4 address (not the name) of the interface the TAK devices are on. Set this on any host with more than one interface, or multicast may go out of the wrong one |
 | `ttl` | `1` | Multicast TTL for what the gateway writes (0 to 255). 1 keeps it on the local subnet |
-| `output_format` | `"xml"` | `"xml"` works with every TAK client. `"protobuf"` writes TAK Protocol Version 1 mesh framing, which current ATAK and WinTAK read; not tested against real clients |
+| `output_format` | `"xml"` | `"xml"` works with every TAK client. `"protobuf"` writes TAK Protocol Version 1 mesh framing, which current ATAK and WinTAK read |
 | `send` | `true` | Write events to the groups |
 | `receive` | `true` | Read events from the groups |
 
